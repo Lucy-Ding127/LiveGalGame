@@ -2,7 +2,7 @@
 
 这是 [Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame) 的一个优化 Fork。原项目把现实对话做成 GalGame 界面：实时字幕、好感度、AI 回复选项。原作者欢迎自由开发和提交 PR，本 Fork 的改动已通过 [PR #62](https://github.com/Live-GalGame/LiveGalGame/pull/62) 提交回原仓库。
 
-当前安卓优化版：**v1.9.0**，下载见 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases)。
+当前安卓优化版：**v1.9.1**，下载见 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases)。
 
 ## 这个 Fork 改了什么
 
@@ -15,7 +15,7 @@
 ### 安卓端
 
 - **第三方 AI 接入**（原安卓端无 AI）：全屏「添加 AI 渠道」设置页，兼容协议可选 OpenAI / Anthropic / Responses；DeepSeek（默认）、智谱、OpenAI 预设，选完只填 API Key；Key 可粘贴、显示/隐藏；「获取模型」拉取列表点选或手动填。Key 只存本机，只发往用户配置的地址。
-- **AI 常驻监听**：启动应用自动开启。不判断谁说的，只要听到一句话就自动生成 3 个回复选项（带好感度变化预测），新选项替换旧的。刚开机没听到真句子时不分析，避免 AI 编造无头选项。
+- **AI 常驻监听**：启动应用自动开启。原关键词触发器方案已取消，一直常驻监听。不判断谁说的，只要听到一句话就自动生成 3 个回复选项（带好感度变化预测），新选项替换旧的；说话停顿约 700ms 就先分析，不等整句识别完成。刚开机没听到真句子时不分析，避免 AI 编造无头选项。
 - **相机流畅度**：默认实时预览（定时拍 CG 仍可切换），预览/拍照限 720p，PreviewView 用 SurfaceView 直出，拍照降采样解码，实时模式不再频繁刷新界面状态。
 - **包体优化**：R8 代码压缩 + 资源收缩，补齐 Vosk/JNA 防混淆规则，安装包约 62MB（官方 v1.8.1 约 71MB）。
 - **固定签名**：v1.8.7 起使用固定签名钥匙，后续版本可直接覆盖安装更新（v1.8.7 与更早测试包签名不同，首次需卸载旧版）。
