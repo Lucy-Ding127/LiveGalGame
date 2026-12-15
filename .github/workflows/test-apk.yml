@@ -40,9 +40,9 @@ jobs:
         run: |
           cd app/build/outputs/apk/release
           ls -lh
-          mv app-release.apk LiveGG-v1.8.4-optimized.apk
+          mv app-release.apk LiveGG-v1.8.5-optimized.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: LiveGG-v1.8.4-optimized
-          path: mobile/app/build/outputs/apk/release/LiveGG-v1.8.4-optimized.apk
+          name: LiveGG-v1.8.5-optimized
+          path: mobile/app/build/outputs/apk/release/LiveGG-v1.8.5-optimized.apk
           compression-level: 0
