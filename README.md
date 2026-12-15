@@ -2,7 +2,7 @@
 
 这是 [Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame) 的一个优化 Fork。原项目把现实对话做成 GalGame 界面：实时字幕、好感度、AI 回复选项。原作者欢迎自由开发和提交 PR，本 Fork 的改动已通过 [PR #62](https://github.com/Live-GalGame/LiveGalGame/pull/62) 提交回原仓库。
 
-当前安卓优化版：**v1.9.1**，下载见 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases)。
+当前安卓优化版：**v1.9.2**，下载见 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases)。
 
 ## 这个 Fork 改了什么
 
