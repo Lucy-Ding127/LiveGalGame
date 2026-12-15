@@ -20,17 +20,20 @@ jobs:
         run: |
           sed -i 's/applicationId = "com.jstone.livegalgame"/applicationId = "com.jstone.livegalgame.opt"/' app/build.gradle.kts
           grep applicationId app/build.gradle.kts
-      - name: Throwaway signing key
+      - name: Persistent signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          keytool -genkeypair -v -keystore release.keystore -alias test \
-            -keyalg RSA -keysize 2048 -validity 3650 \
-            -storepass testpass123 -keypass testpass123 \
-            -dname "CN=LiveGalGame Test"
-          cat > signing.properties <<'EOF'
-          keystore.path=release.keystore
-          keystore.password=testpass123
-          key.alias=test
-          key.password=testpass123
+          # 固定签名：每次打包用同一把钥匙，才能覆盖安装更新
+          echo "$KEYSTORE_BASE64" | base64 --decode > release.p12
+          cat > signing.properties <<EOF
+          keystore.path=release.p12
+          keystore.password=$KEYSTORE_PASSWORD
+          key.alias=$KEY_ALIAS
+          key.password=$KEY_PASSWORD
           EOF
       - name: Build release APK
         run: |
@@ -40,9 +43,9 @@ jobs:
         run: |
           cd app/build/outputs/apk/release
           ls -lh
-          mv app-release.apk LiveGG-v1.8.6-optimized.apk
+          mv app-release.apk LiveGG-v1.8.7-optimized.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: LiveGG-v1.8.6-optimized
-          path: mobile/app/build/outputs/apk/release/LiveGG-v1.8.6-optimized.apk
+          name: LiveGG-v1.8.7-optimized
+          path: mobile/app/build/outputs/apk/release/LiveGG-v1.8.7-optimized.apk
           compression-level: 0
