@@ -1,12 +1,14 @@
-# LiveGalGame 安卓优化版
+# LiveGalGame 安卓分支
 
-把现实对话做成 GalGame 界面的安卓应用：相机取景、实时字幕、好感度，还有 AI 给你出回复选项。
+把现实对话做成 GalGame 界面的安卓应用：相机取景、实时字幕、好感度，还有 AI 给你出回复选项。修复了在地球 Online 这个 GalGame 上没有对话框的 bug。
 
-这是原项目 [Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame)（MIT）的优化 Fork，主要更新安卓 APK。原作者欢迎自由开发和提交 PR，本 Fork 的改动已通过 [PR #62](https://github.com/Live-GalGame/LiveGalGame/pull/62) 提交回原仓库。
+本仓库是原项目 [Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame) 的一个分支（Fork），在原项目基础上独立维护和更新，主要发布安卓 APK。原项目以 MIT 协议开源，本分支同样开源，许可证不变。
+
+**特别感谢原作者**做出这个项目并开源分享，没有原项目就没有这个分支。原项目的玩法、界面和核心创意都来自原作者，本分支只是在安卓端做了优化和 AI 接入。
 
 **当前版本：v1.9.2**，下载见 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases)。
 
-## 这个 APK 有什么
+## 这个分支的 APK 有什么
 
 - **第三方 AI 回复选项**（原安卓端没有 AI）：听到一句话，AI 自动给出 3 个回复选项，每个带好感度变化预测，点一下就计入好感度。
 - **AI 常驻监听**：打开应用自动开启，不用按任何按钮。原版的关键词触发弹窗已取消，一直在听。不判断谁说的，只要听到句子就出选项，新选项替换旧的；说话停顿约 700ms 就开始分析，不等整句识别完，出选项更快。
@@ -40,8 +42,8 @@
 
 ## 说明
 
-- 本 Fork 只做安卓 APK 的优化与 AI 接入，不改变原项目玩法和界面风格。
-- 桌面端代码也顺带修了两个兼容问题（DeepSeek 等模型传参报错、模型下载失败无重试），都在 PR #62 里，本仓库不发布桌面端安装包。
+- 本分支独立维护，只做安卓 APK 的优化与 AI 接入，不改变原项目玩法和界面风格；桌面端不在本分支发布范围内。
+- 再次感谢原作者的开源分享。想看原版或桌面端，请去原项目：[Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame)。
 
 ## 许可证
 
