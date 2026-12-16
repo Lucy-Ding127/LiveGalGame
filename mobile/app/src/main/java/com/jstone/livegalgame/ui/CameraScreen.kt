@@ -347,6 +347,8 @@ fun CameraScreen(
     val aiPartialJobState = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val aiLastPartialState = remember { mutableStateOf("") }
     val aiLastChosenState = remember { mutableStateOf("") }
+    // 分析进行中又听到新句：记下来，当前分析完立刻用最新上下文再分析
+    val aiPendingState = remember { mutableStateOf(false) }
 
     // 启动应用就自动开启常驻分析（填过 Key 的情况下）
     LaunchedEffect(Unit) {
@@ -362,7 +364,10 @@ fun CameraScreen(
             if (manual) showAiSettings = true
             return
         }
-        if (aiLoadingState.value) return
+        if (aiLoadingState.value) {
+            aiPendingState.value = true
+            return
+        }
         // 还没听到对方说话时不分析：刚开机上下文为空，
         // AI 只会编一堆没头没尾的选项（如截图里那种）
         val contextSentences = recognizedSentences.toList() +
@@ -394,6 +399,10 @@ fun CameraScreen(
                 aiErrorState.value = error.message ?: "AI 分析失败"
             } finally {
                 aiLoadingState.value = false
+                if (aiPendingState.value) {
+                    aiPendingState.value = false
+                    analyzeAi()
+                }
             }
         }
     }
@@ -851,16 +860,10 @@ fun CameraScreen(
         onAiOptionSelected = { option ->
             affectionState.value =
                 (affectionState.value + option.delta / 100f).coerceIn(0f, 1f)
-            // 新一轮：只保留自己选的回复作上下文，继续常驻监听下一句
-            recognizedSentences.clear()
+            // 点选只是记好感度，不打断监听：下一句一说完立刻更新新选项
             recognizedSentences.add("▶ " + option.text)
             aiOptionsState.value = emptyList()
-            aiAwaitingReplyState.value = false
-            aiGenerationState.value++
             aiLastChosenState.value = option.text
-            val speakMs = (2000L + option.text.length * 250L)
-                .coerceAtMost(9000L)
-            aiSuppressUntilState.value = System.currentTimeMillis() + speakMs
             val config = AiSettings.load(context)
             if (!config.autoAnalyze) {
                 AiSettings.save(context, config.copy(autoAnalyze = true))
