@@ -1,35 +1,39 @@
 package com.jstone.livegalgame.ai
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.util.Log
+import com.k2fsa.sherpa.onnx.EndpointConfig
+import com.k2fsa.sherpa.onnx.EndpointRule
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.sqrt
 
 /**
- * 云端语音识别：和 AI 分析共用同一个渠道（Base URL + API Key）。
- * 麦克风常驻监听，能量 VAD 切句：停顿约 700ms 判定一句说完，
- * 整句音频发到同一接口的 /audio/transcriptions 转文字。
- * 渠道需要支持语音转写接口（如硅基流动、OpenAI）；DeepSeek 官方接口没有转写。
+ * 内置离线语音识别：sherpa-onnx 流式 Zipformer 中文模型（int8），
+ * 模型随 APK 打包，不用联网、不用 Key。常驻监听，实时出字幕，
+ * 停顿判定一句说完后回调整句。AI 分析仍走用户配置的渠道。
  */
 class AsrEngine(
+    private val context: Context,
     private val scope: CoroutineScope,
-    private val configProvider: () -> AiConfig,
-    private val onSpeechStart: () -> Unit,
+    private val onPartial: (String) -> Unit,
     private val onSentence: (String) -> Unit,
     private val onError: (String) -> Unit
 ) {
     @Volatile private var running = false
     private var job: Job? = null
+    private var recognizer: OnlineRecognizer? = null
 
     fun start() {
         if (running) return
@@ -43,11 +47,48 @@ class AsrEngine(
         job = null
     }
 
+    private fun initRecognizer(): OnlineRecognizer {
+        recognizer?.let { return it }
+        val config = OnlineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+            modelConfig = OnlineModelConfig(
+                transducer = OnlineTransducerModelConfig(
+                    encoder = "asr/encoder.int8.onnx",
+                    decoder = "asr/decoder.onnx",
+                    joiner = "asr/joiner.int8.onnx"
+                ),
+                tokens = "asr/tokens.txt",
+                numThreads = 2,
+                provider = "cpu",
+                modelType = "zipformer2"
+            ),
+            endpointConfig = EndpointConfig(
+                rule1 = EndpointRule(false, 2.4f, 0.0f),
+                rule2 = EndpointRule(true, 0.8f, 0.0f),
+                rule3 = EndpointRule(false, 0.0f, 20.0f)
+            ),
+            enableEndpoint = true,
+            decodingMethod = "greedy_search"
+        )
+        return OnlineRecognizer(assetManager = context.assets, config = config)
+            .also { recognizer = it }
+    }
+
     @SuppressLint("MissingPermission")
     private suspend fun recordLoop() {
+        val rec = try {
+            initRecognizer()
+        } catch (e: Exception) {
+            Log.e("AsrEngine", "init failed", e)
+            withContext(Dispatchers.Main) {
+                onError("语音模型加载失败：${e.message}")
+            }
+            return
+        }
         val sampleRate = 16000
         val minBuffer = AudioRecord.getMinBufferSize(
-            sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            sampleRate, AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
         )
         val recorder = try {
             AudioRecord(
@@ -65,91 +106,33 @@ class AsrEngine(
             return
         }
         recorder.startRecording()
-        val chunk = ShortArray(320) // 20ms
-        val preRoll = ArrayDeque<ShortArray>()
-        var segment: ByteArrayOutputStream? = null
-        var silenceMs = 0
-        var speechMs = 0
-        var noiseFloor = 300.0
+        val stream = rec.createStream()
+        val buffer = ShortArray(1600) // 100ms
+        var lastPartial = ""
         try {
             while (running) {
-                val read = recorder.read(chunk, 0, chunk.size)
+                val read = recorder.read(buffer, 0, buffer.size)
                 if (read <= 0) continue
-                var sum = 0.0
-                for (i in 0 until read) sum += chunk[i].toDouble() * chunk[i]
-                val rms = sqrt(sum / read)
-                val threshold = maxOf(700.0, noiseFloor * 3.0)
-                if (segment == null) {
-                    // 更新噪声底（只在没说话时慢慢跟随环境）
-                    noiseFloor = noiseFloor * 0.98 + rms * 0.02
-                    preRoll.addLast(chunk.copyOf(read))
-                    while (preRoll.size > 15) preRoll.removeFirst() // 300ms 预录
-                    if (rms > threshold) {
-                        segment = ByteArrayOutputStream()
-                        preRoll.forEach { writePcm(segment, it, it.size) }
-                        preRoll.clear()
-                        silenceMs = 0
-                        speechMs = 0
-                        withContext(Dispatchers.Main) { onSpeechStart() }
+                val samples = FloatArray(read) { buffer[it] / 32768.0f }
+                stream.acceptWaveform(samples, sampleRate)
+                while (rec.isReady(stream)) rec.decode(stream)
+                val text = rec.getResult(stream).text.trim()
+                val endpoint = rec.isEndpoint(stream)
+                if (endpoint) {
+                    rec.reset(stream)
+                    lastPartial = ""
+                    if (text.isNotBlank()) {
+                        withContext(Dispatchers.Main) { onSentence(text) }
                     }
-                } else {
-                    writePcm(segment, chunk, read)
-                    speechMs += 20
-                    if (rms > threshold) silenceMs = 0 else silenceMs += 20
-                    if (silenceMs >= 700 || speechMs >= 15000) {
-                        val wav = toWav(segment.toByteArray(), sampleRate)
-                        segment = null
-                        if (speechMs - silenceMs >= 400) {
-                            transcribe(wav)
-                        }
-                    }
+                } else if (text.isNotBlank() && text != lastPartial) {
+                    lastPartial = text
+                    withContext(Dispatchers.Main) { onPartial(text) }
                 }
             }
         } finally {
             runCatching { recorder.stop() }
             recorder.release()
-        }
-    }
-
-    private fun writePcm(out: ByteArrayOutputStream, data: ShortArray, count: Int) {
-        val buf = ByteBuffer.allocate(count * 2).order(ByteOrder.LITTLE_ENDIAN)
-        for (i in 0 until count) buf.putShort(data[i])
-        out.write(buf.array())
-    }
-
-    private fun toWav(pcm: ByteArray, sampleRate: Int): ByteArray {
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray())
-        header.putInt(36 + pcm.size)
-        header.put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray())
-        header.putInt(16)
-        header.putShort(1) // PCM
-        header.putShort(1) // mono
-        header.putInt(sampleRate)
-        header.putInt(sampleRate * 2)
-        header.putShort(2)
-        header.putShort(16)
-        header.put("data".toByteArray())
-        header.putInt(pcm.size)
-        return header.array() + pcm
-    }
-
-    private fun transcribe(wav: ByteArray) {
-        val config = configProvider()
-        if (config.apiKey.isBlank()) return
-        scope.launch(Dispatchers.IO) {
-            try {
-                val text = AiAnalyzer.transcribe(config, wav)
-                if (text.isNotBlank()) {
-                    withContext(Dispatchers.Main) { onSentence(text.trim()) }
-                }
-            } catch (e: Exception) {
-                Log.e("AsrEngine", "transcribe failed", e)
-                withContext(Dispatchers.Main) {
-                    onError(e.message ?: "语音识别失败")
-                }
-            }
+            stream.release()
         }
     }
 }
