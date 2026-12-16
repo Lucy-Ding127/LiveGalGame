@@ -398,17 +398,30 @@ fun CameraScreen(
         }
     }
 
-    // --- 云端语音识别：与 AI 分析共用同一渠道，常驻监听 ---
+    // --- 内置离线语音识别：常驻监听，实时字幕 ---
     val asrEngine = remember {
         AsrEngine(
+            context = context,
             scope = coroutineScope,
-            configProvider = { AiSettings.load(context) },
-            onSpeechStart = {
-                currentPartialText = "正在听…"
+            onPartial = { partialText ->
+                currentPartialText = partialText
                 bumpAffection()
+                aiErrorState.value = null
+                // 不等整句说完：停顿 700ms 就先分析
+                if (AiSettings.load(context).autoAnalyze &&
+                    partialText != aiLastPartialState.value
+                ) {
+                    aiPartialJobState.value?.cancel()
+                    aiPartialJobState.value = coroutineScope.launch {
+                        delay(700)
+                        aiLastPartialState.value = partialText
+                        analyzeAi(extraSentence = partialText)
+                    }
+                }
             },
             onSentence = { text ->
                 // 不判断谁说的：只要听到一句话，就给出回答选项
+                aiPartialJobState.value?.cancel()
                 aiErrorState.value = null
                 recognizedSentences.add(text)
                 currentPartialText = ""
@@ -624,7 +637,6 @@ fun CameraScreen(
         var modelName by remember { mutableStateOf(saved.model) }
         var apiKey by remember { mutableStateOf(saved.apiKey) }
         var autoAnalyze by remember { mutableStateOf(saved.autoAnalyze) }
-        var asrModel by remember { mutableStateOf(saved.asrModel) }
         var showKey by remember { mutableStateOf(false) }
         var fetching by remember { mutableStateOf(false) }
         var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -634,7 +646,7 @@ fun CameraScreen(
 
         fun currentConfig() = AiConfig(
             protocol, baseUrl.trim(), modelName.trim(), apiKey.trim(),
-            autoAnalyze, asrModel.trim()
+            autoAnalyze, saved.asrModel
         )
 
         // 全屏可滚动设置页：横屏下小弹窗会把字段挤出屏幕，根本没法填
@@ -679,25 +691,20 @@ fun CameraScreen(
                     Text("常用预设（选完只填 Key）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            Triple("硅基流动", "https://api.siliconflow.cn/v1",
-                                "deepseek-ai/DeepSeek-V3" to
-                                    "FunAudioLLM/SenseVoiceSmall"),
-                            Triple("DeepSeek", "https://api.deepseek.com/v1",
-                                "deepseek-chat" to ""),
-                            Triple("智谱", "https://open.bigmodel.cn/api/paas/v4",
-                                "glm-4-flash" to ""),
-                            Triple("OpenAI", "https://api.openai.com/v1",
-                                "gpt-4o-mini" to "whisper-1")
-                        ).forEach { (name, presetUrl, presetModels) ->
+                            "DeepSeek" to ("https://api.deepseek.com/v1" to "deepseek-chat"),
+                            "硅基流动" to ("https://api.siliconflow.cn/v1" to
+                                "deepseek-ai/DeepSeek-V3"),
+                            "智谱" to ("https://open.bigmodel.cn/api/paas/v4" to "glm-4-flash"),
+                            "OpenAI" to ("https://api.openai.com/v1" to "gpt-4o-mini")
+                        ).forEach { (name, preset) ->
                             TextButton(
                                 onClick = {
                                     protocol = "openai"
-                                    baseUrl = presetUrl
-                                    modelName = presetModels.first
-                                    asrModel = presetModels.second
+                                    baseUrl = preset.first
+                                    modelName = preset.second
                                 },
                                 modifier = Modifier.background(
-                                    if (baseUrl == presetUrl) Color(0xFF3A4A5E)
+                                    if (baseUrl == preset.first) Color(0xFF3A4A5E)
                                     else Color(0xFF232D3A),
                                     RoundedCornerShape(20.dp)
                                 )
@@ -785,16 +792,9 @@ fun CameraScreen(
                             Text(fetched, color = Color.White, fontSize = 15.sp)
                         }
                     }
-                    OutlinedTextField(
-                        value = asrModel, onValueChange = { asrModel = it },
-                        label = { Text("语音识别模型（与 AI 共用同一渠道）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Text(
-                        "语音识别走同一地址的转写接口。DeepSeek 官方接口" +
-                            "不支持转写，要识别准请选硅基流动或 OpenAI 预设，" +
-                            "一个 Key 同时管对话和识别。",
+                        "语音识别是内置离线引擎，不用联网、不用 Key。" +
+                            "这里填的渠道只负责 AI 分析。",
                         color = Color(0xFF9FB3C8), fontSize = 13.sp
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
