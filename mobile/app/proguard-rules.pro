@@ -26,3 +26,8 @@
 -keepclassmembers class * extends com.sun.jna.Structure { *; }
 -dontwarn com.sun.jna.**
 -dontwarn org.vosk.**
+
+# sherpa-onnx 通过 JNI 按字段名反射配置类，R8 混淆后会报
+# Failed to get field ID，必须整包保留
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
