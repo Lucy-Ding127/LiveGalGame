@@ -35,6 +35,16 @@ jobs:
           key.alias=$KEY_ALIAS
           key.password=$KEY_PASSWORD
           EOF
+      - name: Download offline ASR model
+        run: |
+          mkdir -p app/src/main/assets/asr
+          curl -sL -o /tmp/asr.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2
+          tar xjf /tmp/asr.tar.bz2 -C /tmp
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/encoder.int8.onnx app/src/main/assets/asr/
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/decoder.onnx app/src/main/assets/asr/
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/joiner.int8.onnx app/src/main/assets/asr/
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/tokens.txt app/src/main/assets/asr/
+          ls -lh app/src/main/assets/asr/
       - name: Build release APK
         run: |
           chmod +x gradlew
@@ -43,9 +53,9 @@ jobs:
         run: |
           cd app/build/outputs/apk/release
           ls -lh
-          mv app-release.apk LiveGG-v1.9.3-optimized.apk
+          mv app-release.apk LiveGG-v1.9.4-optimized.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: LiveGG-v1.9.3-optimized
-          path: mobile/app/build/outputs/apk/release/LiveGG-v1.9.3-optimized.apk
+          name: LiveGG-v1.9.4-optimized
+          path: mobile/app/build/outputs/apk/release/LiveGG-v1.9.4-optimized.apk
           compression-level: 0
