@@ -15,8 +15,8 @@ android {
         applicationId = "com.jstone.livegalgame"
         minSdk = 24
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.9.3"
+        versionCode = 16
+        versionName = "1.9.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -86,8 +86,8 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
 
-    // Vosk dependency
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    // 内置离线语音识别 sherpa-onnx
+    implementation("com.github.k2-fsa:sherpa-onnx:v1.13.8")
 
     // CameraX dependencies
     implementation(libs.androidx.camera.core)
