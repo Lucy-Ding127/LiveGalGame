@@ -87,7 +87,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     // 内置离线语音识别 sherpa-onnx
-    implementation("com.github.k2-fsa:sherpa-onnx:v1.13.8")
+    implementation("com.github.k2-fsa:sherpa-onnx:v1.13.8") {
+        exclude(group = "com.github.k2-fsa.sherpa-onnx", module = "sherpa-onnx-jvm")
+    }
 
     // CameraX dependencies
     implementation(libs.androidx.camera.core)
