@@ -22,7 +22,9 @@ data class AiConfig(
     val model: String = "deepseek-chat",
     val apiKey: String = "",
     // 默认常驻监听：对方每说完一句自动分析，选完回复继续听下一句
-    val autoAnalyze: Boolean = true
+    val autoAnalyze: Boolean = true,
+    // 语音识别与 AI 分析共用同一渠道；这是转写模型名
+    val asrModel: String = "whisper-1"
 )
 
 data class AiOption(val text: String, val delta: Int)
@@ -37,7 +39,8 @@ object AiSettings {
             baseUrl = prefs.getString("base_url", null) ?: AiConfig().baseUrl,
             model = prefs.getString("model", null) ?: AiConfig().model,
             apiKey = prefs.getString("api_key", null) ?: "",
-            autoAnalyze = prefs.getBoolean("auto_analyze", true)
+            autoAnalyze = prefs.getBoolean("auto_analyze", true),
+            asrModel = prefs.getString("asr_model", null) ?: AiConfig().asrModel
         )
     }
 
@@ -48,6 +51,7 @@ object AiSettings {
             .putString("model", config.model.trim())
             .putString("api_key", config.apiKey.trim())
             .putBoolean("auto_analyze", config.autoAnalyze)
+            .putString("asr_model", config.asrModel.trim())
             .apply()
     }
 }
@@ -104,6 +108,70 @@ object AiAnalyzer {
             conn.disconnect()
         }
     }
+
+    /**
+     * 语音转文字：POST {base}/audio/transcriptions（OpenAI 兼容 multipart），
+     * 与 AI 分析共用同一渠道的地址和 Key。DeepSeek 官方接口不支持转写，
+     * 需要硅基流动、OpenAI 这类同时提供对话和转写的渠道。
+     */
+    suspend fun transcribe(config: AiConfig, wav: ByteArray): String =
+        withContext(Dispatchers.IO) {
+            require(config.apiKey.isNotBlank()) { "先在 AI 设置里填 API Key" }
+            val boundary = "----LiveGalGame" + System.currentTimeMillis()
+            val conn = URL(baseOf(config) + "/audio/transcriptions")
+                .openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 15_000
+                conn.readTimeout = 60_000
+                conn.doOutput = true
+                conn.setRequestProperty(
+                    "Authorization", "Bearer ${config.apiKey.trim()}"
+                )
+                conn.setRequestProperty(
+                    "Content-Type", "multipart/form-data; boundary=$boundary"
+                )
+                conn.outputStream.use { out ->
+                    fun field(name: String, value: String) {
+                        out.write(("--$boundary\r\n").toByteArray())
+                        out.write(
+                            ("Content-Disposition: form-data; name=\"$name\"\r\n\r\n")
+                                .toByteArray()
+                        )
+                        out.write(value.toByteArray(Charsets.UTF_8))
+                        out.write("\r\n".toByteArray())
+                    }
+                    field("model", config.asrModel.ifBlank { "whisper-1" })
+                    field("language", "zh")
+                    out.write(("--$boundary\r\n").toByteArray())
+                    out.write(
+                        ("Content-Disposition: form-data; name=\"file\"; " +
+                            "filename=\"speech.wav\"\r\n").toByteArray()
+                    )
+                    out.write("Content-Type: audio/wav\r\n\r\n".toByteArray())
+                    out.write(wav)
+                    out.write("\r\n--$boundary--\r\n".toByteArray())
+                }
+                val code = conn.responseCode
+                val text = (if (code in 200..299) conn.inputStream
+                            else conn.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                if (code !in 200..299) {
+                    val detail = runCatching {
+                        JSONObject(text).optJSONObject("error")
+                            ?.optString("message")?.takeIf { it.isNotBlank() }
+                    }.getOrNull() ?: text.take(200)
+                    throw IllegalStateException(
+                        "语音识别接口报错 $code：$detail" +
+                            "（DeepSeek 官方接口不支持转写，" +
+                            "请换硅基流动或 OpenAI 渠道）"
+                    )
+                }
+                JSONObject(text).optString("text")
+            } finally {
+                conn.disconnect()
+            }
+        }
 
     /** 拉取接口的模型列表（GET /models），失败抛带原因的异常。 */
     suspend fun fetchModels(config: AiConfig): List<String> =
