@@ -15,8 +15,8 @@ android {
         applicationId = "com.jstone.livegalgame"
         minSdk = 24
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.9.2"
+        versionCode = 15
+        versionName = "1.9.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -87,7 +87,6 @@ dependencies {
     implementation(libs.androidx.compose.material3)
 
     // Vosk dependency
-    implementation("com.alphacephei:vosk-android:0.3.32")
     implementation("net.java.dev.jna:jna:5.14.0@aar")
 
     // CameraX dependencies
