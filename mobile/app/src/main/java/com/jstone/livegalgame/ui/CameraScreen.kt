@@ -98,11 +98,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
-import org.vosk.android.StorageService
+import com.jstone.livegalgame.ai.AsrEngine
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import androidx.camera.core.Preview as CameraPreview
@@ -140,8 +136,6 @@ fun CameraScreen(
 
     // --- 状态管理 ---
     var imageToShow by remember { mutableStateOf<Bitmap?>(null) }
-    var model by remember { mutableStateOf<Model?>(null) }
-    var speechService by remember { mutableStateOf<SpeechService?>(null) }
     var lastBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -404,114 +398,38 @@ fun CameraScreen(
         }
     }
 
-    // --- Vosk 监听器 (连续识别逻辑) ---
-    val listener = object : RecognitionListener {
-        override fun onFinalResult(hypothesis: String?) {
-            hypothesis?.let {
-                try {
-                    val text = JSONObject(it).getString("text")
-                    if (text.isNotBlank()) {
-                        Log.d("Vosk", "onFinalResult: $text")
-                        // 不判断谁说的：只要听到一句话，就给出回答选项
-                        aiPartialJobState.value?.cancel()
-                        aiErrorState.value = null
-                        if (text.isNotBlank()) {
-                            recognizedSentences.add(text)
-                            if (AiSettings.load(context).autoAnalyze) analyzeAi()
-                        }
-                        currentPartialText = "" // 清空部分结果
-                        onRecognizedText(text, true)
-                        bumpAffection()
-                    }
-                } catch (e: Exception) {
-                    Log.e("Vosk", "Error parsing final result: $it", e)
-                }
+    // --- 云端语音识别：与 AI 分析共用同一渠道，常驻监听 ---
+    val asrEngine = remember {
+        AsrEngine(
+            scope = coroutineScope,
+            configProvider = { AiSettings.load(context) },
+            onSpeechStart = {
+                currentPartialText = "正在听…"
+                bumpAffection()
+            },
+            onSentence = { text ->
+                // 不判断谁说的：只要听到一句话，就给出回答选项
+                aiErrorState.value = null
+                recognizedSentences.add(text)
+                currentPartialText = ""
+                onRecognizedText(text, true)
+                bumpAffection()
+                if (AiSettings.load(context).autoAnalyze) analyzeAi()
+            },
+            onError = { message ->
+                aiErrorState.value = message
+                currentPartialText = ""
             }
-        }
-
-        override fun onPartialResult(hypothesis: String?) {
-            hypothesis?.let {
-                try {
-                    val partialText = JSONObject(it).getString("partial")
-                    currentPartialText = partialText // 更新部分结果
-                    if (partialText.isNotBlank()) {
-                        onRecognizedText(partialText, false)
-                        bumpAffection()
-                        aiErrorState.value = null
-                        // 不等整句说完： partial 停顿 700ms 就先分析，
-                        // 否则要等 Vosk 给 final，触发太慢
-                        if (AiSettings.load(context).autoAnalyze &&
-                            partialText != aiLastPartialState.value
-                        ) {
-                            aiPartialJobState.value?.cancel()
-                            aiPartialJobState.value = coroutineScope.launch {
-                                delay(700)
-                                // 注意：停顿时 Vosk 会把 partial 清空，
-                                // 不能要求它还等于当前值，否则永远不触发
-                                aiLastPartialState.value = partialText
-                                analyzeAi(extraSentence = partialText)
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    // 忽略解析错误
-                }
-            }
-        }
-
-        override fun onError(e: Exception?) {
-            Log.e("Vosk", "Recognition error", e)
-            errorText = "语音识别错误: ${e?.message}"
-        }
-
-        override fun onResult(hypothesis: String?) { /* onFinalResult 已经处理，这里忽略 */ }
-        override fun onTimeout() { /* 在连续识别中通常不处理超时 */ }
+        )
     }
 
-    // --- 核心逻辑：初始化 ---
-    LaunchedEffect(Unit) {
-        val r =  runCatching {
-            withContext(Dispatchers.IO) {
-                val sourcePath = "model"
-                val targetPath = StorageService.sync(context, sourcePath, "model")
-                Log.d("Vosk", "Model sync completed. Target path: $targetPath")
-                Model(targetPath)
-            }
-        }.onFailure { e ->
-            Log.e("Vosk", "Failed to initialize Vosk model.", e)
-            errorText = "错误: 初始化语音模型失败。"
-        }
-
-        if (r.isFailure) {
+    LaunchedEffect(isInForeground) {
+        if (isInForeground) {
             isLoading = false
-            return@LaunchedEffect
+            asrEngine.start()
         } else {
-            model = r.getOrThrow()
+            asrEngine.stop()
         }
-
-        Log.d("Vosk", "Model loaded successfully.")
-
-        // 系统拉起麦克风服务时会暂时占用设备，我们多重试几次
-        val attempts = (1000 / 250) * 3
-        repeat(attempts) { attempt ->
-            val r = runCatching {
-                withContext(Dispatchers.IO)  { SpeechService(Recognizer(model, 16000.0f), 16000.0f) }
-            }
-
-            if (r.isSuccess) {
-                speechService = r.getOrThrow()
-                Log.d("Vosk", "Speech service initialized.")
-                isLoading = false
-                return@LaunchedEffect
-            } else {
-                Log.e("Vosk", "Speech service init attempt ${attempt + 1}/$attempts failed.", r.exceptionOrNull())
-                delay(250)
-            }
-        }
-
-        Log.e("Vosk", "Failed to initialize speech service after $attempts attempts.")
-        errorText = "错误: 初始化麦克风失败。"
-        isLoading = false
     }
 
     // --- 核心逻辑：绑定相机和资源管理 ---
@@ -523,7 +441,7 @@ fun CameraScreen(
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isInForeground = true
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     isInForeground = false
-                    speechService?.stop()
+                    asrEngine.stop()
                     releasePlayer()
                 }
                 Lifecycle.Event.ON_DESTROY -> isInForeground = false
@@ -557,9 +475,7 @@ fun CameraScreen(
         onDispose {
             lifecycle.removeObserver(observer)
             cameraProviderFuture.get().unbindAll()
-            speechService?.stop()
-            speechService?.shutdown()
-            model?.close()
+            asrEngine.stop()
             releasePlayer()
             lastBitmap?.let {
                 if (!it.isRecycled) {
@@ -579,22 +495,6 @@ fun CameraScreen(
     DisposableEffect(Unit) {
         onDispose {
             releasePlayer()
-        }
-    }
-
-    // --- 核心逻辑：启动连续语音识别 ---
-    LaunchedEffect(speechService, isInForeground) {
-        val service = speechService ?: return@LaunchedEffect
-        if (!isInForeground) {
-            service.stop()
-            return@LaunchedEffect
-        }
-        Log.d("Vosk", "Continuous listening started.")
-        try {
-            service.startListening(listener)
-            awaitCancellation()
-        } finally {
-            service.stop()
         }
     }
 
@@ -724,6 +624,7 @@ fun CameraScreen(
         var modelName by remember { mutableStateOf(saved.model) }
         var apiKey by remember { mutableStateOf(saved.apiKey) }
         var autoAnalyze by remember { mutableStateOf(saved.autoAnalyze) }
+        var asrModel by remember { mutableStateOf(saved.asrModel) }
         var showKey by remember { mutableStateOf(false) }
         var fetching by remember { mutableStateOf(false) }
         var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -732,7 +633,8 @@ fun CameraScreen(
         val dialogScope = rememberCoroutineScope()
 
         fun currentConfig() = AiConfig(
-            protocol, baseUrl.trim(), modelName.trim(), apiKey.trim(), autoAnalyze
+            protocol, baseUrl.trim(), modelName.trim(), apiKey.trim(),
+            autoAnalyze, asrModel.trim()
         )
 
         // 全屏可滚动设置页：横屏下小弹窗会把字段挤出屏幕，根本没法填
@@ -777,18 +679,25 @@ fun CameraScreen(
                     Text("常用预设（选完只填 Key）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            "DeepSeek" to ("https://api.deepseek.com/v1" to "deepseek-chat"),
-                            "智谱" to ("https://open.bigmodel.cn/api/paas/v4" to "glm-4-flash"),
-                            "OpenAI" to ("https://api.openai.com/v1" to "gpt-4o-mini")
-                        ).forEach { (name, preset) ->
+                            Triple("硅基流动", "https://api.siliconflow.cn/v1",
+                                "deepseek-ai/DeepSeek-V3" to
+                                    "FunAudioLLM/SenseVoiceSmall"),
+                            Triple("DeepSeek", "https://api.deepseek.com/v1",
+                                "deepseek-chat" to ""),
+                            Triple("智谱", "https://open.bigmodel.cn/api/paas/v4",
+                                "glm-4-flash" to ""),
+                            Triple("OpenAI", "https://api.openai.com/v1",
+                                "gpt-4o-mini" to "whisper-1")
+                        ).forEach { (name, presetUrl, presetModels) ->
                             TextButton(
                                 onClick = {
                                     protocol = "openai"
-                                    baseUrl = preset.first
-                                    modelName = preset.second
+                                    baseUrl = presetUrl
+                                    modelName = presetModels.first
+                                    asrModel = presetModels.second
                                 },
                                 modifier = Modifier.background(
-                                    if (baseUrl == preset.first) Color(0xFF3A4A5E)
+                                    if (baseUrl == presetUrl) Color(0xFF3A4A5E)
                                     else Color(0xFF232D3A),
                                     RoundedCornerShape(20.dp)
                                 )
@@ -876,6 +785,18 @@ fun CameraScreen(
                             Text(fetched, color = Color.White, fontSize = 15.sp)
                         }
                     }
+                    OutlinedTextField(
+                        value = asrModel, onValueChange = { asrModel = it },
+                        label = { Text("语音识别模型（与 AI 共用同一渠道）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "语音识别走同一地址的转写接口。DeepSeek 官方接口" +
+                            "不支持转写，要识别准请选硅基流动或 OpenAI 预设，" +
+                            "一个 Key 同时管对话和识别。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = autoAnalyze,
@@ -1081,7 +1002,7 @@ private fun CameraScreenContent(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = Color.White)
-                        Text("正在加载语音模型...", modifier = Modifier.padding(top = 8.dp), color = Color.White)
+                        Text("正在准备监听...", modifier = Modifier.padding(top = 8.dp), color = Color.White)
                     }
                 }
             }
