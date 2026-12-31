@@ -61,6 +61,18 @@ class OverlayService : Service() {
         showWindow()
         GalState.overlayActive.value = true
         startListening()
+        // Agent 回填选项是异步的：轮询状态变化刷新悬浮窗
+        scope.launch {
+            var lastOptions = GalState.options.value
+            while (true) {
+                delay(800)
+                if (GalState.options.value !== lastOptions) {
+                    lastOptions = GalState.options.value
+                    renderOptions()
+                    renderCaption()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -167,15 +179,24 @@ class OverlayService : Service() {
     }
 
     private fun analyze(extraSentence: String = "") {
+        val contextSentences = GalState.sentences.toList() +
+            listOf(extraSentence).filter { it.isNotBlank() }
+        if (contextSentences.none { !it.startsWith("▶") && it.isNotBlank() }) return
+        if (GalSettings.analysisMode(applicationContext) == "agent") {
+            com.jstone.livegalgame.ai.AgentQueue.enqueue(
+                contextSentences.takeLast(10),
+                (GalState.affection.value * 100).roundToInt()
+            )
+            GalState.error.value = "等绑定的 Agent 回选项…"
+            renderCaption()
+            return
+        }
         val config = AiSettings.load(applicationContext)
         if (config.apiKey.isBlank()) return
         if (analyzing) {
             pending = true
             return
         }
-        val contextSentences = GalState.sentences.toList() +
-            listOf(extraSentence).filter { it.isNotBlank() }
-        if (contextSentences.none { !it.startsWith("▶") && it.isNotBlank() }) return
         analyzing = true
         scope.launch {
             try {
