@@ -61,7 +61,7 @@ jobs:
           mkdir -p app/src/main/assets/punct app/src/main/assets/speaker
           curl -sL -o /tmp/punct.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2
           tar xjf /tmp/punct.tar.bz2 -C /tmp
-          find /tmp -path '*punct-ct-transformer*' -name '*.onnx' -exec cp {} app/src/main/assets/punct/model.int8.onnx \;
+          ls /tmp/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12/ && cp /tmp/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12/*.onnx app/src/main/assets/punct/model.int8.onnx
           curl -sL -o app/src/main/assets/speaker/model.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
           ls -lh app/src/main/assets/punct/ app/src/main/assets/speaker/
       - name: Build built-in Tailscale bridge
