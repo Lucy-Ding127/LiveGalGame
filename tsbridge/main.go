@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/net/dnscache"
 	"tailscale.com/tsnet"
 )
 
@@ -46,7 +47,7 @@ func scanLog(msg string) {
 		return
 	}
 	lower := strings.ToLower(msg)
-	for _, key := range []string{"controlplane", "login", "auth", "error", "failed"} {
+	for _, key := range []string{"controlplane", "login", "auth", "error", "failed", "dns", "derp", "health", "register"} {
 		if strings.Contains(lower, key) {
 			line := strings.TrimSpace(msg)
 			if len(line) > 160 {
@@ -56,6 +57,90 @@ func scanLog(msg string) {
 			return
 		}
 	}
+}
+
+
+// 安卓没有 /etc/resolv.conf，Go 子进程默认解析不了任何域名，
+// controlplane.tailscale.com 解析失败 -> 登录链接永远不生成。
+// 学 agent-vscreen tsbridge：自带解析器，手机 DNS（TS_DNS 传入）优先，
+// 公共 DNS 兜底，查询并发发给所有服务器、谁先回用谁。
+var publicDNS = []string{"223.5.5.5:53", "1.1.1.1:53", "8.8.8.8:53"}
+
+type fanoutConn struct {
+	pc       net.PacketConn
+	targets  []*net.UDPAddr
+	deadline time.Time
+}
+
+func (c *fanoutConn) Write(b []byte) (int, error) {
+	for _, t := range c.targets {
+		_, _ = c.pc.WriteTo(b, t)
+	}
+	return len(b), nil
+}
+func (c *fanoutConn) Read(b []byte) (int, error) {
+	n, _, err := c.pc.ReadFrom(b)
+	return n, err
+}
+func (c *fanoutConn) Close() error                       { return c.pc.Close() }
+func (c *fanoutConn) LocalAddr() net.Addr                { return c.pc.LocalAddr() }
+func (c *fanoutConn) RemoteAddr() net.Addr               { return c.targets[0] }
+func (c *fanoutConn) SetDeadline(t time.Time) error      { return c.pc.SetDeadline(t) }
+func (c *fanoutConn) SetReadDeadline(t time.Time) error  { return c.pc.SetReadDeadline(t) }
+func (c *fanoutConn) SetWriteDeadline(t time.Time) error { return c.pc.SetWriteDeadline(t) }
+
+func setupResolver() {
+	servers := []string{}
+	for _, s := range strings.Split(os.Getenv("TS_DNS"), ",") {
+		s = strings.TrimSpace(strings.Trim(strings.TrimSpace(s), "[]"))
+		if s != "" && net.ParseIP(s) != nil {
+			servers = append(servers, net.JoinHostPort(s, "53"))
+		}
+	}
+	servers = append(servers, publicDNS...)
+	fmt.Printf("TS_LOG=dns servers=%s\n", strings.Join(servers, ","))
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			if strings.HasPrefix(network, "tcp") {
+				d := net.Dialer{Timeout: 3 * time.Second}
+				var lastErr error
+				for _, srv := range servers {
+					if c, err := d.DialContext(ctx, network, srv); err == nil {
+						return c, nil
+					} else {
+						lastErr = err
+					}
+				}
+				return nil, lastErr
+			}
+			var targets []*net.UDPAddr
+			for _, srv := range servers {
+				if a, err := net.ResolveUDPAddr("udp", srv); err == nil {
+					targets = append(targets, a)
+				}
+			}
+			pc, err := net.ListenPacket("udp", ":0")
+			if err != nil {
+				return nil, err
+			}
+			return &fanoutConn{pc: pc, targets: targets}, nil
+		},
+	}
+	net.DefaultResolver = r
+	dnscache.Get().Forward = r
+	// 启动自测：解析 controlplane，结果进远程日志，一眼看出卡没卡在 DNS
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		addrs, err := r.LookupHost(ctx, "controlplane.tailscale.com")
+		if err != nil {
+			fmt.Printf("TS_LOG=dns-test controlplane 解析失败: %v\n", err)
+		} else {
+			fmt.Printf("TS_LOG=dns-test controlplane 解析成功: %s\n",
+				strings.Join(addrs, ","))
+		}
+	}()
 }
 
 func main() {
@@ -82,6 +167,7 @@ func run() error {
 	if forwardPort == "" {
 		forwardPort = "18766"
 	}
+	setupResolver()
 	srv := &tsnet.Server{
 		Dir:      stateDir,
 		Hostname: hostname,
