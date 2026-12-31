@@ -295,6 +295,7 @@ fun CameraScreen(
     }
 
     // --- BGM 控制 ---
+    var musicEnabled by remember { mutableStateOf(GalSettings.musicEnabled(context)) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
     var currentBgm by remember { mutableStateOf<String?>(null) }
 
@@ -312,6 +313,7 @@ fun CameraScreen(
     }
 
     fun switchBgm(assetName: String) {
+        if (!musicEnabled) return
         if (currentBgm == assetName) return
         releasePlayer()
         runCatching {
@@ -332,8 +334,8 @@ fun CameraScreen(
         }
     }
 
-    LaunchedEffect(isDialogVisible, idleBgmAsset, isInForeground) {
-        if (!isInForeground) {
+    LaunchedEffect(isDialogVisible, idleBgmAsset, isInForeground, musicEnabled) {
+        if (!isInForeground || !musicEnabled) {
             releasePlayer()
         } else {
             val targetAsset = if (isDialogVisible) "TeaBreak.mp3" else idleBgmAsset
@@ -368,8 +370,9 @@ fun CameraScreen(
     }
 
     fun analyzeAi(manual: Boolean = false, extraSentence: String = "") {
+        val agentMode = GalSettings.analysisMode(context) == "agent"
         val config = AiSettings.load(context)
-        if (config.apiKey.isBlank()) {
+        if (!agentMode && config.apiKey.isBlank()) {
             if (manual) showAiSettings = true
             return
         }
@@ -386,6 +389,17 @@ fun CameraScreen(
         }
         if (!hasRealSentence) {
             if (manual) aiErrorState.value = "还没听到对方说话，先等一句"
+            return
+        }
+        if (agentMode) {
+            // 绑定 Agent 方案：句子排队等 Agent 经 Tailscale 拉走回填，不需要 API Key
+            GalState.affection.value = affectionState.value
+            com.jstone.livegalgame.ai.AgentQueue.enqueue(
+                contextSentences.takeLast(10),
+                (affectionState.value * 100).roundToInt()
+            )
+            aiLoadingState.value = true
+            aiErrorState.value = "等绑定的 Agent 回选项…（确认远程已开、Agent 已绑定）"
             return
         }
         aiLoadingState.value = true
@@ -480,6 +494,17 @@ fun CameraScreen(
             recognizedSentences.addAll(GalState.sentences)
             aiOptionsState.value = GalState.options.value
             affectionState.value = GalState.affection.value
+        }
+    }
+
+    // Agent 回填的选项同步到主界面
+    LaunchedEffect(GalState.options.value) {
+        if (GalSettings.analysisMode(context) == "agent" &&
+            GalState.options.value.isNotEmpty()
+        ) {
+            aiOptionsState.value = GalState.options.value
+            aiLoadingState.value = false
+            aiErrorState.value = null
         }
     }
 
@@ -692,6 +717,7 @@ fun CameraScreen(
             mutableStateOf(GalSettings.remoteEnabled(context))
         }
         var tsAuthKey by remember { mutableStateOf(GalSettings.authKey(context)) }
+        var analysisMode by remember { mutableStateOf(GalSettings.analysisMode(context)) }
         var enrollStatus by remember {
             mutableStateOf(
                 if (GalSettings.loadEmbedding(context) != null) "已录入本人声纹"
@@ -729,6 +755,62 @@ fun CameraScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("添加 AI 渠道", color = Color.White, fontSize = 22.sp)
+                    Text("分析方案（二选一）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "api" to "第三方 AI 渠道（填 Key）",
+                            "agent" to "绑定 Agent（不用 Key）"
+                        ).forEach { (value, label) ->
+                            TextButton(
+                                onClick = { analysisMode = value },
+                                modifier = Modifier.background(
+                                    if (analysisMode == value) Color(0xFF3A4A5E)
+                                    else Color(0xFF232D3A),
+                                    RoundedCornerShape(20.dp)
+                                )
+                            ) {
+                                Text(label, color = Color.White, fontSize = 15.sp)
+                            }
+                        }
+                    }
+                    if (analysisMode == "agent") {
+                        Text(
+                            "绑定步骤：1) 下面打开「开启远程接口」并登录 Tailscale；" +
+                                "2) 点「复制 Agent 接入说明」发给你的 Agent；" +
+                                "3) 保存。之后每句话 Agent 拉走分析、回填选项，" +
+                                "不用填任何 API Key。",
+                            color = Color(0xFF9FB3C8), fontSize = 13.sp
+                        )
+                        TextButton(onClick = {
+                            val ip = GalState.remoteIp.value ?: "<手机的 Tailscale 地址>"
+                            val guide = "LiveGalGame Agent 绑定接入说明\n" +
+                                "地址：http://$ip:18766\n" +
+                                "Token：${GalSettings.remoteToken(context)}\n" +
+                                "请求头带 Authorization: Bearer <Token>。\n" +
+                                "循环长轮询 GET /pending?wait=25 拿待分析句子" +
+                                "（含 id、sentences、affectionPercent）；" +
+                                "给出 3 个回复选项后 POST /options 回填 " +
+                                "{\"id\":<id>,\"options\":[{\"text\":\"选项\"," +
+                                "\"delta\":好感度增量-10到10}]}。\n" +
+                                "GET /status 看状态，GET /history 看对话记录。"
+                            clipboard.setText(
+                                androidx.compose.ui.text.AnnotatedString(guide)
+                            )
+                        }) {
+                            Text("复制 Agent 接入说明", color = Color(0xFF8AB4F8))
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = musicEnabled,
+                            onCheckedChange = {
+                                musicEnabled = it
+                                GalSettings.saveMusic(context, it)
+                                if (!it) releasePlayer()
+                            }
+                        )
+                        Text("背景音乐", color = Color.White)
+                    }
                     Text("兼容协议", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
@@ -914,9 +996,16 @@ fun CameraScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = remoteEnabled,
-                            onCheckedChange = { remoteEnabled = it }
+                            onCheckedChange = {
+                                remoteEnabled = it
+                                GalSettings.saveRemoteEnabled(context, it)
+                                // 勾上立刻启动，不等点保存（保存会关设置页，
+                                // 登录按钮就看不见了）
+                                if (it) RemoteServer.start(context)
+                                else RemoteServer.stop()
+                            }
                         )
-                        Text("开启远程接口", color = Color.White)
+                        Text("开启远程接口（勾上立即启动）", color = Color.White)
                     }
                     Text(
                         "状态：" + GalState.remoteStatus.value,
@@ -926,13 +1015,54 @@ fun CameraScreen(
                         "Token：" + GalSettings.remoteToken(context),
                         color = Color(0xFF9FB3C8), fontSize = 13.sp
                     )
-                    GalState.remoteAuthUrl.value?.let { authUrl ->
-                        TextButton(onClick = {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
-                            )
-                        }) {
-                            Text("在浏览器登录 Tailscale", color = Color(0xFF8AB4F8))
+                    if (remoteEnabled && GalState.remoteIp.value == null) {
+                        val authUrl = GalState.remoteAuthUrl.value
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                enabled = authUrl != null,
+                                onClick = {
+                                    authUrl?.let { url ->
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse(url)
+                                                )
+                                            )
+                                        }.onFailure {
+                                            aiErrorState.value =
+                                                "打不开浏览器，复制链接手动打开"
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    if (authUrl != null) "在浏览器登录 Tailscale"
+                                    else "登录链接获取中…",
+                                    color = if (authUrl != null) {
+                                        Color(0xFF8AB4F8)
+                                    } else {
+                                        Color(0xFF9FB3C8)
+                                    }
+                                )
+                            }
+                            if (authUrl != null) {
+                                TextButton(onClick = {
+                                    clipboard.setText(
+                                        androidx.compose.ui.text.AnnotatedString(authUrl)
+                                    )
+                                }) {
+                                    Text("复制登录链接", color = Color(0xFF8AB4F8))
+                                }
+                            }
+                            TextButton(onClick = {
+                                RemoteServer.restartTsBridge(context)
+                            }) {
+                                Text("重新获取登录链接", color = Color.White)
+                            }
+                        }
+                        authUrl?.let {
+                            Text(it, color = Color(0xFF9FB3C8), fontSize = 12.sp)
                         }
                     }
                     OutlinedTextField(
@@ -952,7 +1082,8 @@ fun CameraScreen(
                             AiSettings.save(context, currentConfig())
                             GalSettings.save(
                                 context, hotwords, punctuation,
-                                remoteEnabled, tsAuthKey
+                                remoteEnabled, tsAuthKey,
+                                analysisMode, musicEnabled
                             )
                             if (remoteEnabled) RemoteServer.start(context)
                             else RemoteServer.stop()
@@ -1301,23 +1432,10 @@ private fun CameraScreenContent(
                 horizontalArrangement = Arrangement.spacedBy(-10.dp)
             ) {
                     val btnHeight = 16.dp
-                    TextButton(onClick = {
-                        Log.d("CameraScreen", "Button 1 clicked")
-                        onSaveSnapshot("save")
-                    }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "SAVE", fontSize = 12.sp, color = Color.White)
-                    }
-                    TextButton(onClick = { Log.d("CameraScreen", "Button 2 clicked") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "LOAD", fontSize = 12.sp, color = Color.White)
-                    }
-                    TextButton(onClick = {
-                        Log.d("CameraScreen", "Button 3 clicked")
-                        onSaveSnapshot("quick_save")
-                    }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "Q.SAVE", fontSize = 12.sp, color = Color.White)
-                    }
-                    TextButton(onClick = { Log.d("CameraScreen", "Button 4 clicked") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "Q.LOAD", fontSize = 12.sp, color = Color.White)
+                    // 只留真能用的键：原项目的 LOAD/Q.LOAD 和三个图标假按钮已删，
+                    // SAVE/Q.SAVE 本质都是截图，合并成一个「截图」
+                    TextButton(onClick = { onSaveSnapshot("save") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
+                        Text(text = "截图", fontSize = 12.sp, color = Color.White)
                     }
                     TextButton(onClick = onAiAnalyze, enabled = !aiLoading, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
                         Text(text = if (aiLoading) "AI分析中" else "AI分析", fontSize = 12.sp, color = Color(0xFFFFC857))
@@ -1328,35 +1446,15 @@ private fun CameraScreenContent(
                     TextButton(onClick = onOverlay, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
                         Text(text = "悬浮窗", fontSize = 12.sp, color = Color(0xFFFFC857))
                     }
-
-                    // 新增的图像按钮集合：image4, image5, image7, image8
-                    TextButton(onClick = {
-                        Log.d("CameraScreen", "image4 clicked")
-                        onAdjustInterval()
-                    }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Image(painter = painterResource(id = R.drawable.image4), contentDescription = "image4", modifier = Modifier.width(18.dp).height(18.dp), colorFilter = ColorFilter.tint(Color.White))
+                    TextButton(onClick = { onAdjustInterval() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
+                        Text(text = "CG间隔", fontSize = 12.sp, color = Color.White)
                     }
-                    TextButton(onClick = {
-                        Log.d("CameraScreen", "image5 clicked")
-                        onTogglePreviewMode()
-                    }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        val realtimeTint = if (isRealtimePreview) Color(0xFFFFC857) else Color.White
-                        Image(
-                            painter = painterResource(id = R.drawable.image5),
-                            contentDescription = "image5",
-                            modifier = Modifier.width(18.dp).height(18.dp),
-                            colorFilter = ColorFilter.tint(realtimeTint)
+                    TextButton(onClick = { onTogglePreviewMode() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
+                        Text(
+                            text = if (isRealtimePreview) "实时画面" else "定时CG",
+                            fontSize = 12.sp,
+                            color = if (isRealtimePreview) Color(0xFFFFC857) else Color.White
                         )
-                    }
-                    TextButton(onClick = { Log.d("CameraScreen", "image7 clicked") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Image(painter = painterResource(id = R.drawable.image7), contentDescription = "image7", modifier = Modifier.width(18.dp).height(18.dp), colorFilter = ColorFilter.tint(Color.White))
-                    }
-                    TextButton(onClick = { Log.d("CameraScreen", "image8 clicked") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Image(painter = painterResource(id = R.drawable.image8), contentDescription = "image8", modifier = Modifier.width(18.dp).height(18.dp), colorFilter = ColorFilter.tint(Color.White))
-                    }
-                    // 新增的图像按钮：image3, imag
-                    TextButton(onClick = { Log.d("CameraScreen", "image9 clicked") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Image(painter = painterResource(id = R.drawable.image9), contentDescription = "image9", modifier = Modifier.width(18.dp).height(18.dp), colorFilter = ColorFilter.tint(Color.White))
                     }
             }
         }
