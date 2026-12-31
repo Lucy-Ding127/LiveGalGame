@@ -99,6 +99,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import com.jstone.livegalgame.ai.AsrEngine
+import com.jstone.livegalgame.ai.GalSettings
+import com.jstone.livegalgame.ai.GalState
+import com.jstone.livegalgame.ai.SpeechExtras
+import com.jstone.livegalgame.overlay.OverlayService
+import com.jstone.livegalgame.remote.RemoteServer
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import java.io.IOException
 import java.util.concurrent.ExecutorService
 import androidx.camera.core.Preview as CameraPreview
@@ -393,6 +402,8 @@ fun CameraScreen(
                 // 使用者已经开口回答了，这批选项作废，不再弹出
                 if (generation == aiGenerationState.value) {
                     aiOptionsState.value = options
+                    GalState.options.value = options
+                    GalState.affection.value = affectionState.value
                 }
             } catch (error: Exception) {
                 Log.e("AiAnalyzer", "analyze failed", error)
@@ -412,8 +423,10 @@ fun CameraScreen(
         AsrEngine(
             context = context,
             scope = coroutineScope,
+            hotwords = GalSettings.hotwordsForSherpa(context),
             onPartial = { partialText ->
                 currentPartialText = partialText
+                GalState.partial.value = partialText
                 bumpAffection()
                 aiErrorState.value = null
                 // 不等整句说完：停顿 700ms 就先分析
@@ -428,13 +441,17 @@ fun CameraScreen(
                     }
                 }
             },
-            onSentence = { text ->
-                // 不判断谁说的：只要听到一句话，就给出回答选项
+            onSentence = { text, audio ->
+                // 只要听到一句话就给出选项；标点和声纹标签在这里补上
                 aiPartialJobState.value?.cancel()
                 aiErrorState.value = null
-                recognizedSentences.add(text)
+                val processed = GalState.processSentence(context, text, audio)
+                recognizedSentences.add(processed)
+                GalState.sentences.clear()
+                GalState.sentences.addAll(recognizedSentences)
+                GalState.partial.value = ""
                 currentPartialText = ""
-                onRecognizedText(text, true)
+                onRecognizedText(processed, true)
                 bumpAffection()
                 if (AiSettings.load(context).autoAnalyze) analyzeAi()
             },
@@ -445,12 +462,31 @@ fun CameraScreen(
         )
     }
 
-    LaunchedEffect(isInForeground) {
-        if (isInForeground) {
+    LaunchedEffect(isInForeground, GalState.overlayActive.value) {
+        if (isInForeground && !GalState.overlayActive.value) {
             isLoading = false
+            GalState.listening.value = true
             asrEngine.start()
         } else {
+            if (!GalState.overlayActive.value) GalState.listening.value = false
             asrEngine.stop()
+        }
+    }
+
+    // 悬浮窗关掉后，把它期间听到的句子和好感度同步回主界面
+    LaunchedEffect(GalState.overlayActive.value) {
+        if (!GalState.overlayActive.value && GalState.sentences.isNotEmpty()) {
+            recognizedSentences.clear()
+            recognizedSentences.addAll(GalState.sentences)
+            aiOptionsState.value = GalState.options.value
+            affectionState.value = GalState.affection.value
+        }
+    }
+
+    // 远程开关打开时随应用启动（本地服务 + 内置 Tailscale 节点）
+    LaunchedEffect(Unit) {
+        if (GalSettings.remoteEnabled(context)) {
+            RemoteServer.start(context)
         }
     }
 
@@ -648,6 +684,21 @@ fun CameraScreen(
         var autoAnalyze by remember { mutableStateOf(saved.autoAnalyze) }
         var showKey by remember { mutableStateOf(false) }
         var fetching by remember { mutableStateOf(false) }
+        var hotwords by remember { mutableStateOf(GalSettings.hotwords(context)) }
+        var punctuation by remember {
+            mutableStateOf(GalSettings.punctuation(context))
+        }
+        var remoteEnabled by remember {
+            mutableStateOf(GalSettings.remoteEnabled(context))
+        }
+        var tsAuthKey by remember { mutableStateOf(GalSettings.authKey(context)) }
+        var enrollStatus by remember {
+            mutableStateOf(
+                if (GalSettings.loadEmbedding(context) != null) "已录入本人声纹"
+                else "还没录入声纹"
+            )
+        }
+        var enrolling by remember { mutableStateOf(false) }
         var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
         var fetchError by remember { mutableStateOf<String?>(null) }
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -813,6 +864,83 @@ fun CameraScreen(
                         )
                         Text("每句说完自动分析", color = Color.White)
                     }
+                    Text("热词（人名、地名，一行一个）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    OutlinedTextField(
+                        value = hotwords, onValueChange = { hotwords = it },
+                        label = { Text("例如：螺母") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = punctuation,
+                            onCheckedChange = { punctuation = it }
+                        )
+                        Text("标点恢复（离线模型）", color = Color.White)
+                    }
+                    Text("声纹分人", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    Text(enrollStatus, color = Color.White, fontSize = 14.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            enabled = !enrolling,
+                            onClick = {
+                                enrolling = true
+                                enrollStatus = "录音中，请正常说话 5 秒…"
+                                dialogScope.launch {
+                                    val audio = recordEnrollmentAudio()
+                                    val embedding = audio?.let {
+                                        SpeechExtras.embedding(context, it)
+                                    }
+                                    if (embedding != null) {
+                                        GalSettings.saveEmbedding(context, embedding)
+                                        enrollStatus = "已录入本人声纹，之后每句会标【我/对方】"
+                                    } else {
+                                        enrollStatus = "录入失败，检查麦克风权限后重试"
+                                    }
+                                    enrolling = false
+                                }
+                            }
+                        ) {
+                            Text(
+                                if (enrolling) "录音中…" else "录入我的声纹（5 秒）",
+                                color = Color(0xFF8AB4F8)
+                            )
+                        }
+                        TextButton(onClick = {
+                            GalSettings.clearEmbedding(context)
+                            enrollStatus = "已清除声纹，不再标【我/对方】"
+                        }) { Text("清除声纹", color = Color.White) }
+                    }
+                    Text("远程（内置 Tailscale）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = remoteEnabled,
+                            onCheckedChange = { remoteEnabled = it }
+                        )
+                        Text("开启远程接口", color = Color.White)
+                    }
+                    Text(
+                        "状态：" + GalState.remoteStatus.value,
+                        color = Color.White, fontSize = 14.sp
+                    )
+                    Text(
+                        "Token：" + GalSettings.remoteToken(context),
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    GalState.remoteAuthUrl.value?.let { authUrl ->
+                        TextButton(onClick = {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
+                            )
+                        }) {
+                            Text("在浏览器登录 Tailscale", color = Color(0xFF8AB4F8))
+                        }
+                    }
+                    OutlinedTextField(
+                        value = tsAuthKey, onValueChange = { tsAuthKey = it },
+                        label = { Text("Tailscale auth key（可选，代替浏览器登录）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
@@ -822,6 +950,12 @@ fun CameraScreen(
                         }
                         TextButton(onClick = {
                             AiSettings.save(context, currentConfig())
+                            GalSettings.save(
+                                context, hotwords, punctuation,
+                                remoteEnabled, tsAuthKey
+                            )
+                            if (remoteEnabled) RemoteServer.start(context)
+                            else RemoteServer.stop()
                             showAiSettings = false
                         }) {
                             Text("保存", color = Color(0xFF8AB4F8), fontSize = 17.sp)
@@ -857,6 +991,23 @@ fun CameraScreen(
             analyzeAi(manual = true, extraSentence = currentPartialText)
         },
         onAiSettings = { showAiSettings = true },
+        onOverlay = {
+            if (!Settings.canDrawOverlays(context)) {
+                aiErrorState.value = "先允许悬浮窗权限，回来再点一次"
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + context.packageName)
+                    )
+                )
+            } else {
+                GalState.sentences.clear()
+                GalState.sentences.addAll(recognizedSentences)
+                GalState.options.value = aiOptionsState.value
+                GalState.affection.value = affectionState.value
+                OverlayService.start(context)
+            }
+        },
         onAiOptionSelected = { option ->
             affectionState.value =
                 (affectionState.value + option.delta / 100f).coerceIn(0f, 1f)
@@ -895,6 +1046,7 @@ private fun CameraScreenContent(
     aiError: String? = null,
     onAiAnalyze: () -> Unit = {},
     onAiSettings: () -> Unit = {},
+    onOverlay: () -> Unit = {},
     onAiOptionSelected: (AiOption) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1173,6 +1325,9 @@ private fun CameraScreenContent(
                     TextButton(onClick = onAiSettings, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
                         Text(text = "AI设置", fontSize = 12.sp, color = Color.White)
                     }
+                    TextButton(onClick = onOverlay, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
+                        Text(text = "悬浮窗", fontSize = 12.sp, color = Color(0xFFFFC857))
+                    }
 
                     // 新增的图像按钮集合：image4, image5, image7, image8
                     TextButton(onClick = {
@@ -1383,3 +1538,47 @@ private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, label: String)
         resolver.update(imageUri, contentValues, null, null)
     }
 }
+
+
+@SuppressLint("MissingPermission")
+private suspend fun recordEnrollmentAudio(): FloatArray? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val sampleRate = 16000
+        val minBuffer = android.media.AudioRecord.getMinBufferSize(
+            sampleRate, android.media.AudioFormat.CHANNEL_IN_MONO,
+            android.media.AudioFormat.ENCODING_PCM_16BIT
+        )
+        val recorder = runCatching {
+            android.media.AudioRecord(
+                android.media.MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate, android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuffer, sampleRate)
+            )
+        }.getOrNull() ?: return@withContext null
+        if (recorder.state != android.media.AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            return@withContext null
+        }
+        try {
+            recorder.startRecording()
+            val target = sampleRate * 5
+            val samples = FloatArray(target)
+            val buffer = ShortArray(1600)
+            var filled = 0
+            while (filled < target) {
+                val read = recorder.read(buffer, 0, buffer.size)
+                if (read <= 0) continue
+                for (i in 0 until read) {
+                    if (filled >= target) break
+                    samples[filled++] = buffer[i] / 32768.0f
+                }
+            }
+            samples
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { recorder.stop() }
+            recorder.release()
+        }
+    }
