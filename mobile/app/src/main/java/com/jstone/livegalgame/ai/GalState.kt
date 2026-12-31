@@ -124,6 +124,19 @@ object GalState {
     val remoteStatus = mutableStateOf("未开启")
     val remoteAuthUrl = mutableStateOf<String?>(null)
     val remoteIp = mutableStateOf<String?>(null)
+    /** tsbridge 最近日志（设置页「远程日志」区，截图即可定位卡在哪段）。 */
+    val remoteLog = mutableStateListOf<String>()
+
+    fun logRemote(message: String) {
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        val line = "$time $message"
+        // 可能从子进程读取线程调用，切回主线程改 Compose 状态
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            remoteLog.add(line)
+            while (remoteLog.size > 40) remoteLog.removeAt(0)
+        }
+    }
     /** Agent 方案：有待分析句子在等绑定的 Agent 回选项。 */
     val agentWaiting = mutableStateOf(false)
     val agentLastSeenMs = mutableStateOf(0L)
