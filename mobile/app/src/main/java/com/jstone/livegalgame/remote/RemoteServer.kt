@@ -1,6 +1,7 @@
 package com.jstone.livegalgame.remote
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.util.Log
 import com.jstone.livegalgame.ai.AgentQueue
 import com.jstone.livegalgame.ai.AiOption
@@ -38,6 +39,7 @@ object RemoteServer {
         serverSocket = null
         runCatching { tsProcess?.destroy() }
         tsProcess = null
+        GalState.logRemote("远程已关闭")
         GalState.remoteStatus.value = "未开启"
         GalState.remoteAuthUrl.value = null
         GalState.remoteIp.value = null
@@ -225,13 +227,27 @@ object RemoteServer {
             .put("agentLastSeenMs", GalState.agentLastSeenMs.value)
     }
 
+    /** 手机当前网络的 DNS 服务器（Go 子进程在安卓上读不到 resolv.conf，
+     *  必须把 DNS 喂给它，否则 controlplane 域名解析不了、登录链接永远不来）。 */
+    private fun phoneDnsServers(context: Context): String = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as ConnectivityManager
+        val props = cm.getLinkProperties(cm.activeNetwork)
+        props?.dnsServers?.mapNotNull { it.hostAddress }?.joinToString(",") ?: ""
+    }.getOrDefault("")
+
     private fun startTsBridge(context: Context) {
         if (tsProcess?.isAlive == true) return
         val executable = File(context.applicationInfo.nativeLibraryDir, "libtsbridge.so")
         if (!executable.exists()) {
             GalState.remoteStatus.value = "内置 Tailscale 组件缺失（libtsbridge.so 不在包里）"
+            GalState.logRemote("组件缺失：${executable.absolutePath} 不存在")
             return
         }
+        GalState.logRemote(
+            "组件就绪：${executable.length() / 1024 / 1024}MB " +
+                "可执行=${executable.canExecute()}"
+        )
         val stateDir = File(context.filesDir, "tsnet").apply { mkdirs() }
         val builder = ProcessBuilder(executable.absolutePath)
             .redirectErrorStream(true)
@@ -241,6 +257,9 @@ object RemoteServer {
             put("TS_FORWARD_PORT", PORT.toString())
             val authKey = GalSettings.authKey(context)
             if (authKey.isNotBlank()) put("TS_AUTH_KEY", authKey)
+            val dns = phoneDnsServers(context)
+            if (dns.isNotBlank()) put("TS_DNS", dns)
+            GalState.logRemote("手机 DNS：${dns.ifBlank { "没读到，用公共 DNS 兜底" }}")
             put("HOME", context.filesDir.absolutePath)
             put("TMPDIR", context.cacheDir.absolutePath)
         }
@@ -249,8 +268,10 @@ object RemoteServer {
             try {
                 val process = builder.start()
                 tsProcess = process
+                GalState.logRemote("tsbridge 进程已启动，状态目录 ${stateDir.absolutePath}")
                 process.inputStream.bufferedReader().forEachLine { line ->
                     Log.i("TsBridge", line)
+                    GalState.logRemote(line.take(200))
                     when {
                         line.startsWith("AUTH_URL=") -> {
                             GalState.remoteAuthUrl.value =
@@ -294,13 +315,16 @@ object RemoteServer {
                         }
                     }
                 }
+                val exitCode = runCatching { process.waitFor() }.getOrNull()
+                GalState.logRemote("tsbridge 进程退出，exit=$exitCode")
                 if (tsProcess === process) {
                     GalState.remoteStatus.value =
-                        "Tailscale 节点已退出，点「重新获取登录链接」再试"
+                        "Tailscale 节点已退出（exit=$exitCode），看下面远程日志"
                 }
             } catch (error: Exception) {
                 Log.e("RemoteServer", "tsbridge failed", error)
                 GalState.remoteStatus.value = "Tailscale 组件启动失败：${error.message}"
+                GalState.logRemote("进程启动失败：${error.javaClass.simpleName} ${error.message}")
             }
         }
     }
