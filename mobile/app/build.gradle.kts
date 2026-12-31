@@ -15,10 +15,12 @@ android {
         applicationId = "com.jstone.livegalgame"
         minSdk = 24
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.9.6"
+        versionCode = 19
+        versionName = "1.10.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // 只打 arm64：内置 Tailscale 组件和语音模型都按 arm64 出，包体也小一截
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // 在这里添加 signingConfigs 整个代码块 
