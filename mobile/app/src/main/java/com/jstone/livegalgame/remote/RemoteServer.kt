@@ -2,6 +2,8 @@ package com.jstone.livegalgame.remote
 
 import android.content.Context
 import android.util.Log
+import com.jstone.livegalgame.ai.AgentQueue
+import com.jstone.livegalgame.ai.AiOption
 import com.jstone.livegalgame.ai.GalSettings
 import com.jstone.livegalgame.ai.GalState
 import com.jstone.livegalgame.overlay.OverlayService
@@ -38,6 +40,21 @@ object RemoteServer {
         tsProcess = null
         GalState.remoteStatus.value = "未开启"
         GalState.remoteAuthUrl.value = null
+        GalState.remoteIp.value = null
+    }
+
+    /** 重新获取 Tailscale 登录链接：重启 tsbridge 节点进程。 */
+    fun restartTsBridge(context: Context) {
+        val appContext = context.applicationContext
+        thread(name = "gal-tsbridge-restart", isDaemon = true) {
+            runCatching { tsProcess?.destroy() }
+            tsProcess = null
+            GalState.remoteAuthUrl.value = null
+            GalState.remoteIp.value = null
+            GalState.remoteStatus.value = "Tailscale 节点重启中，重新获取登录链接…"
+            Thread.sleep(800)
+            startTsBridge(appContext)
+        }
     }
 
     private fun startHttp(context: Context) {
@@ -59,7 +76,7 @@ object RemoteServer {
 
     private fun handle(context: Context, client: Socket) {
         client.use { socket ->
-            socket.soTimeout = 10_000
+            socket.soTimeout = 40_000
             val reader = BufferedReader(
                 InputStreamReader(socket.getInputStream(), Charsets.UTF_8)
             )
@@ -69,12 +86,28 @@ object RemoteServer {
             val method = parts[0]
             val rawPath = parts[1]
             var authorization = ""
+            var contentLength = 0
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isBlank()) break
                 if (line.lowercase().startsWith("authorization:")) {
                     authorization = line.substringAfter(":").trim()
                 }
+                if (line.lowercase().startsWith("content-length:")) {
+                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
+            }
+            val requestBody = if (contentLength > 0) {
+                val buffer = CharArray(contentLength)
+                var read = 0
+                while (read < contentLength) {
+                    val count = reader.read(buffer, read, contentLength - read)
+                    if (count < 0) break
+                    read += count
+                }
+                String(buffer, 0, read)
+            } else {
+                ""
             }
             val path = rawPath.substringBefore("?")
             val query = rawPath.substringAfter("?", "")
@@ -85,7 +118,9 @@ object RemoteServer {
             val authorized = authorization == "Bearer $expected" || queryToken == expected
             val (code, body) = when {
                 !authorized -> 401 to JSONObject().put("error", "token 不对")
-                method == "GET" && path == "/status" -> 200 to statusJson()
+                method == "GET" && path == "/status" -> 200 to statusJson(context)
+                method == "GET" && path == "/pending" -> 200 to pendingJson(query)
+                method == "POST" && path == "/options" -> submitOptions(requestBody)
                 method == "GET" && path == "/history" -> 200 to JSONObject()
                     .put("sentences", JSONArray(GalState.sentences.toList()))
                 method == "POST" && path == "/listen/start" -> {
@@ -121,7 +156,56 @@ object RemoteServer {
         }
     }
 
-    private fun statusJson(): JSONObject {
+    /** Agent 拉待分析句子。?wait=25 长轮询最多等 25 秒，没有就返回 pending=false。 */
+    private fun pendingJson(query: String): JSONObject {
+        val waitSec = query.split("&").firstOrNull { it.startsWith("wait=") }
+            ?.substringAfter("=")?.toIntOrNull()?.coerceIn(0, 30) ?: 0
+        var task = AgentQueue.peek()
+        val deadline = System.currentTimeMillis() + waitSec * 1000L
+        while (task == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(400)
+            task = AgentQueue.peek()
+        }
+        if (task == null) return JSONObject().put("pending", false)
+        return JSONObject()
+            .put("pending", true)
+            .put("id", task.id)
+            .put("sentences", JSONArray(task.sentences))
+            .put("affectionPercent", task.affectionPercent)
+            .put("createdAtMs", task.createdAtMs)
+            .put(
+                "instruction",
+                "根据 sentences 给出 3 个回复选项，POST /options 回填 " +
+                    "{\"id\":<id>,\"options\":[{\"text\":\"选项\",\"delta\":好感度增量-10到10}]}"
+            )
+    }
+
+    private fun submitOptions(requestBody: String): Pair<Int, JSONObject> {
+        val json = runCatching { JSONObject(requestBody) }.getOrNull()
+            ?: return 400 to JSONObject().put("error", "body 不是 JSON")
+        val id = json.optLong("id", -1)
+        val array = json.optJSONArray("options")
+            ?: return 400 to JSONObject().put("error", "缺 options 数组")
+        val options = mutableListOf<AiOption>()
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val text = item.optString("text").trim()
+            if (text.isBlank()) continue
+            options.add(
+                AiOption(text, item.optInt("delta", 0).coerceIn(-10, 10))
+            )
+        }
+        if (options.isEmpty()) {
+            return 400 to JSONObject().put("error", "options 是空的")
+        }
+        return if (AgentQueue.submit(id, options)) {
+            200 to JSONObject().put("ok", true)
+        } else {
+            409 to JSONObject().put("error", "id 已过期或没有待分析句子，重新拉 /pending")
+        }
+    }
+
+    private fun statusJson(context: Context): JSONObject {
         val options = JSONArray()
         GalState.options.value.forEach { option ->
             options.put(
@@ -136,6 +220,9 @@ object RemoteServer {
             .put("options", options)
             .put("affectionPercent", (GalState.affection.value * 100).toInt())
             .put("remoteStatus", GalState.remoteStatus.value)
+            .put("analysisMode", GalSettings.analysisMode(context))
+            .put("agentWaiting", GalState.agentWaiting.value)
+            .put("agentLastSeenMs", GalState.agentLastSeenMs.value)
     }
 
     private fun startTsBridge(context: Context) {
@@ -173,9 +260,33 @@ object RemoteServer {
                         }
                         line.startsWith("TS_IP=") -> {
                             val ip = line.removePrefix("TS_IP=").trim()
+                            GalState.remoteIp.value = ip
                             GalState.remoteStatus.value =
                                 "已连上 Tailscale：http://$ip:$PORT/status"
                             GalState.remoteAuthUrl.value = null
+                        }
+                        line.startsWith("TS_STATE=") -> {
+                            val state = line.removePrefix("TS_STATE=").trim()
+                            if (GalState.remoteIp.value == null &&
+                                GalState.remoteAuthUrl.value == null
+                            ) {
+                                GalState.remoteStatus.value = when (state) {
+                                    "NeedsLogin" ->
+                                        "等登录链接生成…（连不上 Tailscale 服务器" +
+                                            "时这里会一直停着，换网络或填 auth key）"
+                                    "NeedsMachineAuth" -> "已登录，等管理员批准这台设备"
+                                    "Starting" -> "Tailscale 节点启动中…"
+                                    else -> "Tailscale 状态：$state"
+                                }
+                            }
+                        }
+                        line.startsWith("TS_LOG=") -> {
+                            if (GalState.remoteIp.value == null &&
+                                GalState.remoteAuthUrl.value == null
+                            ) {
+                                GalState.remoteStatus.value =
+                                    "Tailscale：" + line.removePrefix("TS_LOG=")
+                            }
                         }
                         line.startsWith("TS_ERROR=") -> {
                             GalState.remoteStatus.value =
@@ -183,7 +294,10 @@ object RemoteServer {
                         }
                     }
                 }
-                GalState.remoteStatus.value = "Tailscale 节点已退出，关掉远程再开一次试试"
+                if (tsProcess === process) {
+                    GalState.remoteStatus.value =
+                        "Tailscale 节点已退出，点「重新获取登录链接」再试"
+                }
             } catch (error: Exception) {
                 Log.e("RemoteServer", "tsbridge failed", error)
                 GalState.remoteStatus.value = "Tailscale 组件启动失败：${error.message}"
