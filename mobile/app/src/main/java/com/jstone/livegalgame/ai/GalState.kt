@@ -37,19 +37,41 @@ object GalSettings {
         return token
     }
 
+    /** 分析方案："api"=第三方 AI 渠道，"agent"=绑定 Agent 经 Tailscale 回选项。 */
+    fun analysisMode(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("analysis_mode", "api") ?: "api"
+
+    fun musicEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("music_enabled", true)
+
+    fun saveMusic(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("music_enabled", enabled).apply()
+    }
+
+    fun saveRemoteEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("remote_enabled", enabled).apply()
+    }
+
     fun authKey(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString("ts_auth_key", "") ?: ""
 
     fun save(
         context: Context, hotwords: String, punctuation: Boolean,
-        remoteEnabled: Boolean, authKey: String
+        remoteEnabled: Boolean, authKey: String,
+        analysisMode: String = "api", musicEnabled: Boolean = true
     ) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("hotwords", hotwords.trim())
             .putBoolean("punctuation", punctuation)
             .putBoolean("remote_enabled", remoteEnabled)
             .putString("ts_auth_key", authKey.trim())
+            .putString("analysis_mode", analysisMode)
+            .putBoolean("music_enabled", musicEnabled)
             .apply()
     }
 
@@ -101,6 +123,10 @@ object GalState {
     val error = mutableStateOf<String?>(null)
     val remoteStatus = mutableStateOf("未开启")
     val remoteAuthUrl = mutableStateOf<String?>(null)
+    val remoteIp = mutableStateOf<String?>(null)
+    /** Agent 方案：有待分析句子在等绑定的 Agent 回选项。 */
+    val agentWaiting = mutableStateOf(false)
+    val agentLastSeenMs = mutableStateOf(0L)
 
     /** 整句后处理：标点恢复 + 声纹标签。任何一步失败都原样返回，绝不丢句。 */
     fun processSentence(context: Context, text: String, audio: FloatArray?): String {
@@ -118,5 +144,48 @@ object GalState {
             if (label != null) result = "【$label】$result"
         }
         return result
+    }
+}
+
+/**
+ * 绑定 Agent 分析队列（与第三方 AI API 渠道并行的方案）。
+ * App 把待分析句子放进来，绑定的 Agent 经内置 Tailscale 拉 /pending，
+ * 再 POST /options 回填；只保留最新一条，旧的自动作废。
+ */
+object AgentQueue {
+    data class Task(
+        val id: Long,
+        val sentences: List<String>,
+        val affectionPercent: Int,
+        val createdAtMs: Long
+    )
+
+    private var current: Task? = null
+    private var nextId = 1L
+
+    @Synchronized
+    fun enqueue(sentences: List<String>, affectionPercent: Int): Long {
+        val task = Task(nextId++, sentences, affectionPercent, System.currentTimeMillis())
+        current = task
+        GalState.agentWaiting.value = true
+        return task.id
+    }
+
+    @Synchronized
+    fun peek(): Task? {
+        GalState.agentLastSeenMs.value = System.currentTimeMillis()
+        return current
+    }
+
+    @Synchronized
+    fun submit(id: Long, options: List<AiOption>): Boolean {
+        val task = current ?: return false
+        if (task.id != id) return false
+        current = null
+        GalState.options.value = options
+        GalState.agentWaiting.value = false
+        GalState.error.value = null
+        GalState.agentLastSeenMs.value = System.currentTimeMillis()
+        return true
     }
 }
