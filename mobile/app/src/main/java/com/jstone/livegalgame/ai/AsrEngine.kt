@@ -28,8 +28,11 @@ class AsrEngine(
     private val context: Context,
     private val scope: CoroutineScope,
     private val onPartial: (String) -> Unit,
-    private val onSentence: (String) -> Unit,
-    private val onError: (String) -> Unit
+    // 整句回调带上这句的原始采样（16kHz），供声纹判断用
+    private val onSentence: (String, FloatArray) -> Unit,
+    private val onError: (String) -> Unit,
+    // 热词（sherpa 格式，每行一个词）；非空时改 beam search 解码
+    private val hotwords: String = ""
 ) {
     @Volatile private var running = false
     private var job: Job? = null
@@ -68,6 +71,35 @@ class AsrEngine(
                 rule3 = EndpointRule(false, 0.0f, 20.0f)
             ),
             enableEndpoint = true,
+            decodingMethod = if (hotwords.isBlank()) "greedy_search"
+                else "modified_beam_search",
+            maxActivePaths = 4,
+            hotwordsScore = 2.0f
+        )
+        return OnlineRecognizer(assetManager = context.assets, config = config)
+            .also { recognizer = it }
+    }
+
+    private fun initRecognizerFallback(): OnlineRecognizer {
+        val config = OnlineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+            modelConfig = OnlineModelConfig(
+                transducer = OnlineTransducerModelConfig(
+                    encoder = "asr/encoder.int8.onnx",
+                    decoder = "asr/decoder.onnx",
+                    joiner = "asr/joiner.int8.onnx"
+                ),
+                tokens = "asr/tokens.txt",
+                numThreads = 2,
+                provider = "cpu",
+                modelType = "zipformer2"
+            ),
+            endpointConfig = EndpointConfig(
+                rule1 = EndpointRule(false, 2.4f, 0.0f),
+                rule2 = EndpointRule(true, 0.8f, 0.0f),
+                rule3 = EndpointRule(false, 0.0f, 20.0f)
+            ),
+            enableEndpoint = true,
             decodingMethod = "greedy_search"
         )
         return OnlineRecognizer(assetManager = context.assets, config = config)
@@ -79,11 +111,25 @@ class AsrEngine(
         val rec = try {
             initRecognizer()
         } catch (e: Exception) {
+            // 热词格式不对等原因导致初始化失败时，降级无热词重试，别整机哑掉
+            if (hotwords.isNotBlank()) {
+                Log.e("AsrEngine", "hotwords init failed, fallback", e)
+                recognizer = null
+                try {
+                    initRecognizerFallback()
+                } catch (e2: Exception) {
+                    withContext(Dispatchers.Main) {
+                        onError("语音模型加载失败：${e2.message}")
+                    }
+                    return
+                }
+            } else {
             Log.e("AsrEngine", "init failed", e)
-            withContext(Dispatchers.Main) {
-                onError("语音模型加载失败：${e.message}")
+                withContext(Dispatchers.Main) {
+                    onError("语音模型加载失败：${e.message}")
+                }
+                return
             }
-            return
         }
         val sampleRate = 16000
         val minBuffer = AudioRecord.getMinBufferSize(
@@ -106,14 +152,19 @@ class AsrEngine(
             return
         }
         recorder.startRecording()
-        val stream = rec.createStream()
+        val stream = rec.createStream(hotwords)
         val buffer = ShortArray(1600) // 100ms
         var lastPartial = ""
+        // 当前这句的采样攒起来，整句时交给声纹判断；上限 20 秒防内存涨
+        val utterance = ArrayList<Float>(16000 * 4)
         try {
             while (running) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read <= 0) continue
                 val samples = FloatArray(read) { buffer[it] / 32768.0f }
+                if (utterance.size < 16000 * 20) {
+                    samples.forEach { utterance.add(it) }
+                }
                 stream.acceptWaveform(samples, sampleRate)
                 while (rec.isReady(stream)) rec.decode(stream)
                 val text = rec.getResult(stream).text.trim()
@@ -121,8 +172,10 @@ class AsrEngine(
                 if (endpoint) {
                     rec.reset(stream)
                     lastPartial = ""
+                    val audio = FloatArray(utterance.size) { utterance[it] }
+                    utterance.clear()
                     if (text.isNotBlank()) {
-                        withContext(Dispatchers.Main) { onSentence(text) }
+                        withContext(Dispatchers.Main) { onSentence(text, audio) }
                     }
                 } else if (text.isNotBlank() && text != lastPartial) {
                     lastPartial = text
