@@ -754,7 +754,7 @@ fun CameraScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("添加 AI 渠道", color = Color.White, fontSize = 22.sp)
+                    Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color.White, fontSize = 22.sp)
                     Text("分析方案（二选一）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
@@ -800,17 +800,135 @@ fun CameraScreen(
                             Text("复制 Agent 接入说明", color = Color(0xFF8AB4F8))
                         }
                     }
+                    if (analysisMode == "agent") {
+                    Text("远程（内置 Tailscale）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
-                            checked = musicEnabled,
+                            checked = remoteEnabled,
                             onCheckedChange = {
-                                musicEnabled = it
-                                GalSettings.saveMusic(context, it)
-                                if (!it) releasePlayer()
+                                remoteEnabled = it
+                                GalSettings.saveRemoteEnabled(context, it)
+                                // 勾上立刻启动，不等点保存（保存会关设置页，
+                                // 登录按钮就看不见了）
+                                if (it) RemoteServer.start(context)
+                                else RemoteServer.stop()
                             }
                         )
-                        Text("背景音乐", color = Color.White)
+                        Text("开启远程接口（勾上立即启动）", color = Color.White)
                     }
+                    Text(
+                        "状态：" + GalState.remoteStatus.value,
+                        color = Color.White, fontSize = 14.sp
+                    )
+                    Text(
+                        "Token：" + GalSettings.remoteToken(context),
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    if (remoteEnabled && GalState.remoteIp.value == null) {
+                        val authUrl = GalState.remoteAuthUrl.value
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                enabled = authUrl != null,
+                                onClick = {
+                                    authUrl?.let { url ->
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse(url)
+                                                )
+                                            )
+                                        }.onFailure {
+                                            clipboard.setText(
+                                                androidx.compose.ui.text
+                                                    .AnnotatedString(url)
+                                            )
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "打不开浏览器，登录链接已复制，粘贴到浏览器打开",
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(
+                                    if (authUrl != null) "在浏览器登录 Tailscale"
+                                    else "登录链接获取中…",
+                                    color = if (authUrl != null) {
+                                        Color(0xFF8AB4F8)
+                                    } else {
+                                        Color(0xFF9FB3C8)
+                                    }
+                                )
+                            }
+                            if (authUrl != null) {
+                                TextButton(onClick = {
+                                    clipboard.setText(
+                                        androidx.compose.ui.text.AnnotatedString(authUrl)
+                                    )
+                                }) {
+                                    Text("复制登录链接", color = Color(0xFF8AB4F8))
+                                }
+                            }
+                            TextButton(onClick = {
+                                RemoteServer.restartTsBridge(context)
+                            }) {
+                                Text("重新获取登录链接", color = Color.White)
+                            }
+                        }
+                        authUrl?.let {
+                            Text(it, color = Color(0xFF9FB3C8), fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = tsAuthKey, onValueChange = { tsAuthKey = it },
+                        label = { Text("Tailscale auth key（可选，代替浏览器登录）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "浏览器登录走不通时用 auth key：在电脑打开 " +
+                            "login.tailscale.com → Settings → Keys → " +
+                            "Generate auth key，生成后粘贴到上面，点下面按钮立即生效。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    TextButton(onClick = {
+                        GalSettings.save(
+                            context, hotwords, punctuation,
+                            true, tsAuthKey, analysisMode, musicEnabled
+                        )
+                        remoteEnabled = true
+                        RemoteServer.restartTsBridge(context)
+                        android.widget.Toast.makeText(
+                            context, "已用 auth key 重启 Tailscale 节点",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }) {
+                        Text("用 auth key 登录（立即生效）", color = Color(0xFF8AB4F8))
+                    }
+                    Text("远程日志（卡住时截图这块）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    Text(
+                        "进程状态：" + GalState.remoteStatus.value +
+                            "；登录链接：" +
+                            (GalState.remoteAuthUrl.value ?: "还没拿到") +
+                            "；地址：" + (GalState.remoteIp.value ?: "未连上"),
+                        color = Color.White, fontSize = 13.sp
+                    )
+                    GalState.remoteLog.takeLast(15).forEach { logLine ->
+                        Text(logLine, color = Color(0xFF9FB3C8), fontSize = 12.sp)
+                    }
+                    TextButton(onClick = {
+                        clipboard.setText(
+                            androidx.compose.ui.text.AnnotatedString(
+                                GalState.remoteLog.joinToString("\n")
+                            )
+                        )
+                    }) {
+                        Text("复制远程日志", color = Color(0xFF8AB4F8))
+                    }
+                    }
+                    if (analysisMode == "api") {
                     Text("兼容协议", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
@@ -946,6 +1064,19 @@ fun CameraScreen(
                         )
                         Text("每句说完自动分析", color = Color.White)
                     }
+                    }
+                    Text("通用设置", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = musicEnabled,
+                            onCheckedChange = {
+                                musicEnabled = it
+                                GalSettings.saveMusic(context, it)
+                                if (!it) releasePlayer()
+                            }
+                        )
+                        Text("背景音乐", color = Color.White)
+                    }
                     Text("热词（人名、地名，一行一个）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     OutlinedTextField(
                         value = hotwords, onValueChange = { hotwords = it },
@@ -992,85 +1123,6 @@ fun CameraScreen(
                             enrollStatus = "已清除声纹，不再标【我/对方】"
                         }) { Text("清除声纹", color = Color.White) }
                     }
-                    Text("远程（内置 Tailscale）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = remoteEnabled,
-                            onCheckedChange = {
-                                remoteEnabled = it
-                                GalSettings.saveRemoteEnabled(context, it)
-                                // 勾上立刻启动，不等点保存（保存会关设置页，
-                                // 登录按钮就看不见了）
-                                if (it) RemoteServer.start(context)
-                                else RemoteServer.stop()
-                            }
-                        )
-                        Text("开启远程接口（勾上立即启动）", color = Color.White)
-                    }
-                    Text(
-                        "状态：" + GalState.remoteStatus.value,
-                        color = Color.White, fontSize = 14.sp
-                    )
-                    Text(
-                        "Token：" + GalSettings.remoteToken(context),
-                        color = Color(0xFF9FB3C8), fontSize = 13.sp
-                    )
-                    if (remoteEnabled && GalState.remoteIp.value == null) {
-                        val authUrl = GalState.remoteAuthUrl.value
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                enabled = authUrl != null,
-                                onClick = {
-                                    authUrl?.let { url ->
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    Uri.parse(url)
-                                                )
-                                            )
-                                        }.onFailure {
-                                            aiErrorState.value =
-                                                "打不开浏览器，复制链接手动打开"
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    if (authUrl != null) "在浏览器登录 Tailscale"
-                                    else "登录链接获取中…",
-                                    color = if (authUrl != null) {
-                                        Color(0xFF8AB4F8)
-                                    } else {
-                                        Color(0xFF9FB3C8)
-                                    }
-                                )
-                            }
-                            if (authUrl != null) {
-                                TextButton(onClick = {
-                                    clipboard.setText(
-                                        androidx.compose.ui.text.AnnotatedString(authUrl)
-                                    )
-                                }) {
-                                    Text("复制登录链接", color = Color(0xFF8AB4F8))
-                                }
-                            }
-                            TextButton(onClick = {
-                                RemoteServer.restartTsBridge(context)
-                            }) {
-                                Text("重新获取登录链接", color = Color.White)
-                            }
-                        }
-                        authUrl?.let {
-                            Text(it, color = Color(0xFF9FB3C8), fontSize = 12.sp)
-                        }
-                    }
-                    OutlinedTextField(
-                        value = tsAuthKey, onValueChange = { tsAuthKey = it },
-                        label = { Text("Tailscale auth key（可选，代替浏览器登录）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
