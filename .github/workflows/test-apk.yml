@@ -1,0 +1,89 @@
+name: Test APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Side-by-side applicationId
+        run: |
+          sed -i 's/applicationId = "com.jstone.livegalgame"/applicationId = "com.jstone.livegalgame.opt"/' app/build.gradle.kts
+          grep applicationId app/build.gradle.kts
+      - name: Persistent signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # 固定签名：每次打包用同一把钥匙，才能覆盖安装更新
+          echo "$KEYSTORE_BASE64" | base64 --decode > release.p12
+          cat > signing.properties <<EOF
+          keystore.path=release.p12
+          keystore.password=$KEYSTORE_PASSWORD
+          key.alias=$KEY_ALIAS
+          key.password=$KEY_PASSWORD
+          EOF
+      - name: Cache offline ASR model
+        uses: actions/cache@v4
+        with:
+          path: /tmp/asr.tar.bz2
+          key: asr-zh-int8-2025-06-30
+      - name: Download offline ASR model
+        run: |
+          mkdir -p app/src/main/assets/asr
+          if [ ! -f /tmp/asr.tar.bz2 ]; then
+            curl -sL -o /tmp/asr.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2
+          fi
+          tar xjf /tmp/asr.tar.bz2 -C /tmp
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/encoder.int8.onnx app/src/main/assets/asr/
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/decoder.onnx app/src/main/assets/asr/
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/joiner.int8.onnx app/src/main/assets/asr/
+          cp /tmp/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/tokens.txt app/src/main/assets/asr/
+          ls -lh app/src/main/assets/asr/
+      - name: Download punctuation and speaker models
+        run: |
+          mkdir -p app/src/main/assets/punct app/src/main/assets/speaker
+          curl -sL -o /tmp/punct.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2
+          tar xjf /tmp/punct.tar.bz2 -C /tmp
+          find /tmp -path '*punct-ct-transformer*' -name '*.onnx' -exec cp {} app/src/main/assets/punct/model.int8.onnx \;
+          curl -sL -o app/src/main/assets/speaker/model.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+          ls -lh app/src/main/assets/punct/ app/src/main/assets/speaker/
+      - name: Build built-in Tailscale bridge
+        working-directory: ./tsbridge
+        run: |
+          go mod init github.com/Lucy-Ding127/LiveGalGame/tsbridge || true
+          go get tailscale.com/tsnet@latest
+          go mod tidy
+          mkdir -p ../mobile/app/src/main/jniLibs/arm64-v8a
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o ../mobile/app/src/main/jniLibs/arm64-v8a/libtsbridge.so .
+          ls -lh ../mobile/app/src/main/jniLibs/arm64-v8a/
+      - name: Build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+      - name: Rename APK
+        run: |
+          cd app/build/outputs/apk/release
+          ls -lh
+          mv app-release.apk LiveGG-v1.10.0-optimized.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiveGG-v1.10.0-optimized
+          path: mobile/app/build/outputs/apk/release/LiveGG-v1.10.0-optimized.apk
+          compression-level: 0
