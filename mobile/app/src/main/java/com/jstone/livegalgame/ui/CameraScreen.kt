@@ -820,10 +820,41 @@ fun CameraScreen(
                         "状态：" + GalState.remoteStatus.value,
                         color = Color.White, fontSize = 14.sp
                     )
-                    Text(
-                        "Token：" + GalSettings.remoteToken(context),
-                        color = Color(0xFF9FB3C8), fontSize = 13.sp
-                    )
+                    var tokenTick by remember { mutableStateOf(0) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // 掩码显示，别整串明文常驻（截图会暴露）
+                        Text(
+                            "Token：••••••••（已隐藏，旧 Token 已自动轮换）",
+                            color = Color(0xFF9FB3C8), fontSize = 13.sp
+                        )
+                        TextButton(onClick = {
+                            clipboard.setText(
+                                androidx.compose.ui.text.AnnotatedString(
+                                    GalSettings.remoteToken(context)
+                                )
+                            )
+                            android.widget.Toast.makeText(
+                                context, "Token 已复制",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }) {
+                            Text("复制 Token", color = Color(0xFF8AB4F8))
+                        }
+                        TextButton(onClick = {
+                            GalSettings.resetRemoteToken(context)
+                            tokenTick++
+                            android.widget.Toast.makeText(
+                                context,
+                                "Token 已重置，旧 Token 失效，请重新复制接入说明给 Agent",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }) {
+                            Text("重置 Token", color = Color.White)
+                        }
+                    }
                     if (remoteEnabled && GalState.remoteIp.value == null) {
                         val authUrl = GalState.remoteAuthUrl.value
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
