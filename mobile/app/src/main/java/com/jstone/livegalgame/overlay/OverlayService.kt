@@ -204,8 +204,11 @@ class OverlayService : Service() {
                     config, contextSentences,
                     (GalState.affection.value * 100).roundToInt()
                 )
-                GalState.options.value = options
-                GalState.error.value = null
+                // 期间切到 Agent 方案了，这批 API 选项作废，不与 Agent 抢
+                if (GalSettings.analysisMode(applicationContext) != "agent") {
+                    GalState.options.value = options
+                    GalState.error.value = null
+                }
             } catch (error: Exception) {
                 Log.e("OverlayService", "analyze failed", error)
                 GalState.error.value = error.message ?: "AI 分析失败"
