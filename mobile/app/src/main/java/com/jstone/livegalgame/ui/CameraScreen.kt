@@ -510,9 +510,11 @@ fun CameraScreen(
         }
     }
 
-    // 远程开关打开时随应用启动（本地服务 + 内置 Tailscale 节点）
+    // 启动只起保存方案对应的一个：Agent 方案才起远程，API 方案绝不起 tsbridge
     LaunchedEffect(Unit) {
-        if (GalSettings.remoteEnabled(context)) {
+        if (GalSettings.analysisMode(context) == "agent" &&
+            GalSettings.remoteEnabled(context)
+        ) {
             RemoteServer.start(context)
         }
     }
@@ -757,14 +759,38 @@ fun CameraScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color.White, fontSize = 22.sp)
-                    Text("分析方案（二选一）", color = Color(0xFF9FB3C8), fontSize = 14.sp)
+                    Text(
+                        "分析方案（二选一，切换立即生效）当前生效：" +
+                            if (analysisMode == "agent") "绑定 Agent" else "第三方 AI 渠道",
+                        color = Color(0xFF9FB3C8), fontSize = 14.sp
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "api" to "第三方 AI 渠道（填 Key）",
                             "agent" to "绑定 Agent（不用 Key）"
                         ).forEach { (value, label) ->
                             TextButton(
-                                onClick = { analysisMode = value },
+                                onClick = {
+                                    // 严格互斥：切换立即落盘，停掉另一方案
+                                    analysisMode = value
+                                    GalSettings.saveAnalysisMode(context, value)
+                                    aiGenerationState.value++
+                                    aiLoadingState.value = false
+                                    aiPendingState.value = false
+                                    aiOptionsState.value = emptyList()
+                                    GalState.options.value = emptyList()
+                                    if (value == "agent") {
+                                        // 停 API：上面已作废在途请求，之后只走队列
+                                        aiErrorState.value =
+                                            "等绑定的 Agent 回选项…（确认远程已开、Agent 已绑定）"
+                                        if (remoteEnabled) RemoteServer.start(context)
+                                    } else {
+                                        // 停远程：关本地服务+tsbridge，清 Agent 队列
+                                        com.jstone.livegalgame.ai.AgentQueue.clear()
+                                        RemoteServer.stop()
+                                        aiErrorState.value = null
+                                    }
+                                },
                                 modifier = Modifier.background(
                                     if (analysisMode == value) Color(0xFF3A4A5E)
                                     else Color(0xFF232D3A),
@@ -1170,8 +1196,11 @@ fun CameraScreen(
                                 remoteEnabled, tsAuthKey,
                                 analysisMode, musicEnabled
                             )
-                            if (remoteEnabled) RemoteServer.start(context)
-                            else RemoteServer.stop()
+                            if (analysisMode == "agent" && remoteEnabled) {
+                                RemoteServer.start(context)
+                            } else {
+                                RemoteServer.stop()
+                            }
                             showAiSettings = false
                         }) {
                             Text("保存", color = Color(0xFF8AB4F8), fontSize = 17.sp)
