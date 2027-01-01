@@ -24,16 +24,33 @@ object GalSettings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean("remote_enabled", false)
 
+    private fun newToken(): String {
+        val bytes = ByteArray(18)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP)
+            .trimEnd('=')
+    }
+
     fun remoteToken(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var token = prefs.getString("remote_token", "") ?: ""
-        if (token.isBlank()) {
-            val bytes = ByteArray(18)
-            SecureRandom().nextBytes(bytes)
-            token = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP)
-                .trimEnd('=')
-            prefs.edit().putString("remote_token", token).apply()
+        // v1.10.3：旧 token 曾在截图里明文暴露，升级后自动轮换一次
+        if (token.isBlank() ||
+            !prefs.getBoolean("remote_token_rotated_v1103", false)
+        ) {
+            token = newToken()
+            prefs.edit().putString("remote_token", token)
+                .putBoolean("remote_token_rotated_v1103", true).apply()
         }
+        return token
+    }
+
+    /** 手动重置远程 Token（旧 token 立即失效，Agent 需重新复制接入说明）。 */
+    fun resetRemoteToken(context: Context): String {
+        val token = newToken()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("remote_token", token)
+            .putBoolean("remote_token_rotated_v1103", true).apply()
         return token
     }
 
