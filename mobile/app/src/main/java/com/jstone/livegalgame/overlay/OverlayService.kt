@@ -88,6 +88,8 @@ class OverlayService : Service() {
         stopListening()
         removeWindow()
         GalState.overlayActive.value = false
+        // 悬浮窗保活没了：远程还开着就让常驻服务补挂前台通知
+        com.jstone.livegalgame.remote.RemoteService.promoteIfNeeded(applicationContext)
         scope.cancel()
         super.onDestroy()
     }
