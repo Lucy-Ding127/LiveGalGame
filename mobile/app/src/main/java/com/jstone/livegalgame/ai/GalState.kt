@@ -145,6 +145,8 @@ object GalState {
     val overlayActive = mutableStateOf(false)
     val error = mutableStateOf<String?>(null)
     val remoteStatus = mutableStateOf("未开启")
+    // 远程常驻前台服务是否在跑（v1.10.5，切后台/锁屏不断）
+    val remoteResident = mutableStateOf(false)
     val remoteAuthUrl = mutableStateOf<String?>(null)
     val remoteIp = mutableStateOf<String?>(null)
     /** tsbridge 最近日志（设置页「远程日志」区，截图即可定位卡在哪段）。 */
