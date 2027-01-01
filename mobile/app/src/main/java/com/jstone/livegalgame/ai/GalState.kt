@@ -59,6 +59,12 @@ object GalSettings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString("analysis_mode", "api") ?: "api"
 
+    /** 切换分析方案立即落盘生效（不等保存），保证两方案严格互斥。 */
+    fun saveAnalysisMode(context: Context, mode: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("analysis_mode", mode).apply()
+    }
+
     fun musicEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean("music_enabled", true)
@@ -199,6 +205,13 @@ object AgentQueue {
         current = task
         GalState.agentWaiting.value = true
         return task.id
+    }
+
+    /** 切到 API 方案时清掉待分析任务，Agent 不再产出选项。 */
+    @Synchronized
+    fun clear() {
+        current = null
+        GalState.agentWaiting.value = false
     }
 
     @Synchronized
