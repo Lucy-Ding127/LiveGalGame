@@ -104,6 +104,7 @@ import com.jstone.livegalgame.ai.GalState
 import com.jstone.livegalgame.ai.SpeechExtras
 import com.jstone.livegalgame.overlay.OverlayService
 import com.jstone.livegalgame.remote.RemoteServer
+import com.jstone.livegalgame.remote.RemoteService
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
@@ -515,7 +516,7 @@ fun CameraScreen(
         if (GalSettings.analysisMode(context) == "agent" &&
             GalSettings.remoteEnabled(context)
         ) {
-            RemoteServer.start(context)
+            RemoteService.start(context)
         }
     }
 
@@ -783,11 +784,11 @@ fun CameraScreen(
                                         // 停 API：上面已作废在途请求，之后只走队列
                                         aiErrorState.value =
                                             "等绑定的 Agent 回选项…（确认远程已开、Agent 已绑定）"
-                                        if (remoteEnabled) RemoteServer.start(context)
+                                        if (remoteEnabled) RemoteService.start(context)
                                     } else {
                                         // 停远程：关本地服务+tsbridge，清 Agent 队列
                                         com.jstone.livegalgame.ai.AgentQueue.clear()
-                                        RemoteServer.stop()
+                                        RemoteService.stop(context)
                                         aiErrorState.value = null
                                     }
                                 },
@@ -838,14 +839,15 @@ fun CameraScreen(
                                 GalSettings.saveRemoteEnabled(context, it)
                                 // 勾上立刻启动，不等点保存（保存会关设置页，
                                 // 登录按钮就看不见了）
-                                if (it) RemoteServer.start(context)
-                                else RemoteServer.stop()
+                                if (it) RemoteService.start(context)
+                                else RemoteService.stop(context)
                             }
                         )
                         Text("开启远程接口（勾上立即启动）", color = Color.White)
                     }
                     Text(
-                        "状态：" + GalState.remoteStatus.value,
+                        "状态：" + GalState.remoteStatus.value +
+                            (if (GalState.remoteResident.value) "（常驻中，切后台不断）" else ""),
                         color = Color.White, fontSize = 14.sp
                     )
                     var tokenTick by remember { mutableStateOf(0) }
@@ -1197,9 +1199,9 @@ fun CameraScreen(
                                 analysisMode, musicEnabled
                             )
                             if (analysisMode == "agent" && remoteEnabled) {
-                                RemoteServer.start(context)
+                                RemoteService.start(context)
                             } else {
-                                RemoteServer.stop()
+                                RemoteService.stop(context)
                             }
                             showAiSettings = false
                         }) {
