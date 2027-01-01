@@ -8,15 +8,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"tailscale.com/net/dnscache"
+	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
 )
 
@@ -143,7 +147,46 @@ func setupResolver() {
 	}()
 }
 
+// 安卓 11+ 禁止应用经 netlink 列接口/查路由，tsnet 默认的 netmon
+// 接口枚举会被 SELinux 拒（route ip+net: netlinkrib: permission denied），
+// Up() 直接失败、登录链接永远不生成。学 agent-vscreen tsbridge 的
+// setupInterfaces：注册自定义接口获取器，net.Interfaces() 失败时用
+// UDP connect 8.8.8.8:53 拿本机 IP，合成一个 wlan0 接口返回。
+func setupInterfaces() {
+	netmon.RegisterInterfaceGetter(func() ([]netmon.Interface, error) {
+		ifs, err := net.Interfaces()
+		if err == nil && len(ifs) > 0 {
+			out := make([]netmon.Interface, 0, len(ifs))
+			for i := range ifs {
+				out = append(out, netmon.Interface{Interface: &ifs[i]})
+			}
+			return out, nil
+		}
+		c, derr := net.Dial("udp4", "8.8.8.8:53")
+		if derr != nil {
+			return nil, errors.Join(err, derr)
+		}
+		ip := c.LocalAddr().(*net.UDPAddr).IP
+		c.Close()
+		iface := &net.Interface{Index: 1, MTU: 1500, Name: "wlan0",
+			Flags: net.FlagUp | net.FlagRunning | net.FlagMulticast}
+		return []netmon.Interface{{Interface: iface,
+			AltAddrs: []net.Addr{&net.IPNet{IP: ip, Mask: net.CIDRMask(24, 32)}}}}, nil
+	})
+	fmt.Printf("TS_LOG=interfaces getter registered (netlink 绕过)\n")
+}
+
 func main() {
+	// 父进程（应用）没了就跟着退，别留孤儿节点占着同一把 node key
+	ppid := os.Getppid()
+	_, _, _ = syscall.RawSyscall(syscall.SYS_PRCTL,
+		syscall.PR_SET_PDEATHSIG, uintptr(syscall.SIGTERM), 0)
+	if os.Getppid() != ppid || ppid == 1 {
+		fmt.Printf("TS_ERROR=应用进程已不在，tsbridge 退出\n")
+		os.Exit(4)
+	}
+	setupInterfaces()
+	os.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
 	for {
 		err := run()
 		fmt.Printf("TS_ERROR=%v，10 秒后重试\n", err)
@@ -168,6 +211,25 @@ func run() error {
 		forwardPort = "18766"
 	}
 	setupResolver()
+	if err := os.MkdirAll(stateDir, 0o700); err == nil {
+		if f, err := os.OpenFile(filepath.Join(stateDir, ".bridge.lock"),
+			os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				if err := syscall.Flock(int(f.Fd()),
+					syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					f.Close()
+					return errors.New("另一个内置 Tailscale 节点还在运行")
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			defer f.Close()
+		}
+	}
 	srv := &tsnet.Server{
 		Dir:      stateDir,
 		Hostname: hostname,
