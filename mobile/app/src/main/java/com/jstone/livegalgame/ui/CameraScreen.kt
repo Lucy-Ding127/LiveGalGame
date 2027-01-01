@@ -398,7 +398,9 @@ fun CameraScreen(
                 contextSentences.takeLast(10),
                 (affectionState.value * 100).roundToInt()
             )
-            aiLoadingState.value = true
+            // 不置 aiLoadingState：等 Agent 期间新句子要能直接刷新队列任务（新 id），
+            // 否则会被 pending 吞掉、/pending 一直是旧 id 旧句子（v1.10.4 修）
+            aiLoadingState.value = false
             aiErrorState.value = "等绑定的 Agent 回选项…（确认远程已开、Agent 已绑定）"
             return
         }
