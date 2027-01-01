@@ -10,9 +10,9 @@ import com.jstone.livegalgame.ai.GalState
 import com.jstone.livegalgame.overlay.OverlayService
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
+import java.io.BufferedInputStream
 import java.io.File
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -79,10 +79,23 @@ object RemoteServer {
     private fun handle(context: Context, client: Socket) {
         client.use { socket ->
             socket.soTimeout = 40_000
-            val reader = BufferedReader(
-                InputStreamReader(socket.getInputStream(), Charsets.UTF_8)
-            )
-            val requestLine = reader.readLine() ?: return
+            // 按字节解析：Content-Length 是字节数，中文 UTF-8 字节数>字符数，
+            // 用 Reader 按字符数读会一直等不够字符而挂起（v1.10.4 修）
+            val input = BufferedInputStream(socket.getInputStream())
+            fun readHeaderLine(): String? {
+                val bytes = ByteArrayOutputStream()
+                var prev = -1
+                while (true) {
+                    val b = input.read()
+                    if (b < 0) return if (bytes.size() == 0) null
+                        else bytes.toString("UTF-8").trimEnd('\r')
+                    if (b == '\n'.code) break
+                    bytes.write(b)
+                    prev = b
+                }
+                return bytes.toString("UTF-8").trimEnd('\r')
+            }
+            val requestLine = readHeaderLine() ?: return
             val parts = requestLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
@@ -90,7 +103,7 @@ object RemoteServer {
             var authorization = ""
             var contentLength = 0
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readHeaderLine() ?: break
                 if (line.isBlank()) break
                 if (line.lowercase().startsWith("authorization:")) {
                     authorization = line.substringAfter(":").trim()
@@ -100,14 +113,14 @@ object RemoteServer {
                 }
             }
             val requestBody = if (contentLength > 0) {
-                val buffer = CharArray(contentLength)
+                val buffer = ByteArray(contentLength)
                 var read = 0
                 while (read < contentLength) {
-                    val count = reader.read(buffer, read, contentLength - read)
+                    val count = input.read(buffer, read, contentLength - read)
                     if (count < 0) break
                     read += count
                 }
-                String(buffer, 0, read)
+                String(buffer, 0, read, Charsets.UTF_8)
             } else {
                 ""
             }
@@ -183,6 +196,7 @@ object RemoteServer {
     }
 
     private fun submitOptions(requestBody: String): Pair<Int, JSONObject> {
+        GalState.agentLastSeenMs.value = System.currentTimeMillis()
         val json = runCatching { JSONObject(requestBody) }.getOrNull()
             ?: return 400 to JSONObject().put("error", "body 不是 JSON")
         val id = json.optLong("id", -1)
