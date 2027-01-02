@@ -65,6 +65,8 @@ object MapLocation : LocationListener {
         GalState.locationLon.value = location.longitude
         GalState.locationAccuracyM.value =
             if (location.hasAccuracy()) location.accuracy else -1f
+        GalState.locationAltitudeM.value =
+            if (location.hasAltitude()) location.altitude else null
         val now = System.currentTimeMillis()
         if (now - lastGeocodeMs < 30000) return
         lastGeocodeMs = now
