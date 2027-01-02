@@ -318,6 +318,8 @@ object GalState {
     val locationLon = mutableStateOf<Double?>(null)
     val locationName = mutableStateOf("")
     val locationAccuracyM = mutableStateOf(-1f)
+    /** 海拔（米），定位没给时为 null，战术坐标块显示 --M。 */
+    val locationAltitudeM = mutableStateOf<Double?>(null)
     val agentWaiting = mutableStateOf(false)
     /**
      * 好感度飘字事件：(序号, 变化百分点)。点选选项、触发事件这类
