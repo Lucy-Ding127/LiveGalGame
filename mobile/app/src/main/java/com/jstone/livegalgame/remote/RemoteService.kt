@@ -9,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import com.jstone.livegalgame.MainActivity
 import com.jstone.livegalgame.ai.GalSettings
 import com.jstone.livegalgame.ai.GalState
@@ -20,18 +22,32 @@ import com.jstone.livegalgame.ai.GalState
  * 悬浮窗模式已有麦克风前台服务保活时不重复挂通知（合并），
  * 悬浮窗关闭时由 OverlayService 通知本服务补挂前台。
  * START_STICKY：进程被系统杀后自恢复（按保存的方案/开关决定是否真起远程）。
+ * v1.10.6：本服务每 20 秒 tick 一次 RemoteServer 看门狗——tsbridge 假死
+ * （90 秒没健康心跳）或已登录但控制面/中继断满 3 分钟就重启节点，
+ * 进程真死了由 RemoteServer 监督线程退避拉起。治当晚节点失联没人管。
  */
 class RemoteService : Service() {
+
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private val watchdogTick = object : Runnable {
+        override fun run() {
+            RemoteServer.watchdogTick(this@RemoteService)
+            watchdogHandler.postDelayed(this, 20_000L)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureRemote()
+        watchdogHandler.removeCallbacks(watchdogTick)
+        watchdogHandler.postDelayed(watchdogTick, 20_000L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            watchdogHandler.removeCallbacks(watchdogTick)
             GalState.remoteResident.value = false
             RemoteServer.stop()
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -46,6 +62,7 @@ class RemoteService : Service() {
     }
 
     override fun onDestroy() {
+        watchdogHandler.removeCallbacks(watchdogTick)
         GalState.remoteResident.value = false
         super.onDestroy()
     }
