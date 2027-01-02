@@ -1,149 +1,61 @@
-# LiveGalGame
+# LiveGalGame 安卓分支
 
-<p align="center">
-  <strong>修复了现实世界里和异性对话没有选择项的 Bug</strong>
-</p>
+把现实对话做成 GalGame 界面的安卓应用：相机取景、实时字幕、好感度，还有 AI 给你出回复选项。修复了在地球 Online 这个 GalGame 上没有对话框的 bug。
 
-<p align="center">
-  <a href="https://github.com/Live-GalGame/LiveGalGame/releases">下载</a> •
-  <a href="#移动端">移动端</a> •
-  <a href="#桌面端">桌面端</a> •
-  <a href="https://www.bilibili.com/video/BV15Q1jBQEzq">B站演示</a>
-</p>
+本仓库是原项目 [Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame) 的一个分支（Fork），在原项目基础上独立维护，主要发布安卓 APK。原项目以 MIT 协议开源，本分支同样以 MIT 协议开源，许可证不变，详见 [LICENSE](./LICENSE)。
 
----
+**特别感谢原作者**做出这个项目并开源分享，没有原项目就没有这个分支。玩法、界面和核心创意都来自原作者，本分支做的是安卓端的优化和 AI 接入。
 
-## 这是什么？
+**当前版本：v1.11.5**，下载见 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases)。本分支只发布 APK，不发布桌面端。
 
-有 GalGame 玩家反映：和女生说话时不会弹出字幕与对话框，更没有选择项告诉你该说什么。
+## 这个分支的 APK 有什么
 
-**LiveGalGame 就是为了解决这个问题而生的。**
+- **两种 AI 方案，二选一、严格互斥**：
+  - **API 方案**：自己填第三方 AI 的 API Key 出回复选项。内置 DeepSeek（默认）、智谱、OpenAI 等预设，选完只填 Key；兼容 OpenAI / Anthropic / Responses 协议；能拉取模型列表点选，也可手动填模型名。Key 只存在本机，只发往你配置的地址。
+  - **绑 Agent 方案**：应用内置 Tailscale 节点，不用 API Key，把句子交给绑定的 Agent 出选项。支持浏览器登录和 auth key 登录；节点和本地服务由前台服务保活，退到后台、锁屏也不掉线（通知栏会常驻一条通知，关掉该方案即消失）。设置页按方案分开显示，只看当前方案的选项。
+- **AI 常驻监听**：打开应用自动开启，不用按按钮，也不用说触发词。听到句子就出选项，新句子立刻刷新选项，点选不中断监听。选项带情感标签和好感度变化预测，流式逐个出现，不用等全部生成完。
+- **内置离线中文语音识别**：sherpa-onnx 流式 Zipformer 中文模型随包打包，边说边出字幕，不用联网、不用 Key。带热词和标点恢复，说话人声纹可区分是谁在说话。
+- **悬浮窗**：选项可以飘在其他应用上面，不用切回本应用；菜单可拖动，位置自己摆。
+- **左右分栏界面**：取景和对话区左右分开，字幕、选项、好感度一目了然。
+- **人物识别框（EDITH 风格全息 UI）**：镜头里的人会被框出来，附带估算信息；左上角有圆形地图和罗盘，显示朝向。坐标块借用了三角洲行动那种信息块样式。
+- **Rust 音频流**：音频采集走 Rust 实现，失败时自动回退到原路径。
+- **首次安装权限引导**：第一次打开会一步步带你把相机、麦克风、悬浮窗等权限给齐。
+- **包体瘦身**：去掉了包里用不上的桌面平台原生库，v1.11.5 的 APK 约 252 MiB，体积主要来自离线识别模型。
+- **固定签名**：v1.8.7 起签名固定，后续版本直接覆盖安装更新。包名带 `.opt` 后缀，可以和官方版共存。
 
-我们把 GalGame 的体验带到了现实世界——实时字幕、对话选项、好感度系统，让你的每一次对话都像在玩恋爱游戏。
+## 怎么用
 
-<img width="100%" alt="preview" src="https://github.com/user-attachments/assets/d6c44e31-8362-4825-9d7c-a760a4720133" />
+1. 在 [Releases](https://github.com/Lucy-Ding127/LiveGalGame/releases) 下载最新 APK 安装。
+2. 按首次引导授予相机、麦克风等权限。
+3. 二选一配置 AI：
+   - 用 API 方案：打开 AI 设置，选预设（默认 DeepSeek），粘贴你的 API Key，保存。
+   - 用绑 Agent 方案：在设置里打开内置 Tailscale，按提示登录（浏览器或 auth key），把节点地址和令牌交给你的 Agent。
+4. 对着手机说话，停顿一下就会出现回复选项，点选即可计入好感度。
 
-<img width="100%" alt="recent preview" src="./docs/20251225-004407.gif" />
+从 v1.8.6 或更早版本升级的，需要先卸载旧版再装（签名不同）；v1.8.7 起直接覆盖安装。
 
-**QQ 群：1074602400**
+## 更新记录
 
-欢迎自由开发，提交 Issue 和 Pull Request 都非常欢迎。
+- **v1.11.5**：汇总 v1.10.3–v1.11.5 的成果正式发布：内置 Tailscale 绑 Agent 方案（免 API Key、前台服务保活、登录流程和看门狗加固）、悬浮窗、热词与标点、声纹分人、左右分栏、情感标签流式选项、三角洲风格坐标块、EDITH 全息识别 UI、Rust 音频流、包体瘦身、可拖动菜单、首次权限引导、圆形地图与罗盘。
+- **v1.10.2**：悬浮窗与内置 Tailscale 初版，API / Agent 双方案设置分开显示，删掉无用按钮，音乐可关。
+- **v1.9.6**：一直监听，选项即时更新，内置离线中文识别。
+- **v1.9.4**：内置离线中文识别引擎（sherpa-onnx 流式 Zipformer），不用联网不用 Key。
+- **v1.9.3**：语音识别与 AI 分析共用同一渠道，新增硅基流动预设。
+- **v1.9.2**：修复 AI 不触发的问题（停顿时识别文字被清空导致分析没启动）。
+- **v1.9.1**：取消原关键词触发器方案，一直常驻监听；说话停顿即触发。
+- **v1.9.0**：不判断说话人，听到句子就给选项。
+- **v1.8.8**：启动应用自动开启 AI 分析；没听到真句子时不分析，不编造选项。
+- **v1.8.7**：固定签名；换新图标；AI 常驻监听循环。
+- **v1.8.6**：AI 设置改全屏渠道页，支持 OpenAI / Anthropic / Responses 三种协议和服务商预设。
+- **v1.8.4**：安卓端新增第三方 AI API Key 接入分析。
+- **v1.8.3**：相机流畅度优化，默认实时预览。
+- **v1.8.2**：包体优化，约 71MB 降到约 62MB。
 
----
+## 说明
 
-## 核心功能
+- 本分支独立维护，只做安卓 APK 的优化与 AI 接入，不改变原项目玩法和界面风格；桌面端不在本分支发布范围内。
+- 再次感谢原作者的开源分享。想看原版或桌面端，请去原项目：[Live-GalGame/LiveGalGame](https://github.com/Live-GalGame/LiveGalGame)。
 
-### 实时字幕
-对话内容实时转文字显示，再也不用担心听不清或忘记对方说了什么。
+## 许可证
 
-### AI 对话建议
-在关键时刻给出多个回复选项，每个选项都带有：
-- **情感标签**：温柔、幽默、直接...
-- **好感度预测**：告诉你这样说会产生什么效果
-
-### 好感度系统
-可视化的好感度进度条，让你实时看到对话效果：
-> "好感度: 50 → 70 (+20 ↑)"
-
-### 浮动窗口
-半透明、置顶、可拖动的小窗设计，完美叠加在任意聊天软件之上，不干扰你的正常使用。
-
----
-
-## 移动端
-
-**Android 应用** - 把你的手机变成 GalGame 界面
-
-- 实时摄像头画面 + GalGame 风格 UI
-- 语音识别，自动生成字幕
-- 完整的 GalGame 交互体验（好感度条、对话框、选项按钮）
-- SAVE / Q.SAVE 截图保存功能
-- 可调节的"CG 切换"画面效果
-
-**特色功能：**
-- 设置触发弹窗的关键词
-- 好感度随时间变化，语音互动会提升
-- 支持离线运行，无需联网
-
-[查看移动端详细文档](./mobile/README.md)
-
-### 下载
-
-- **GitHub Release**: [点击下载](https://github.com/Live-GalGame/LiveGalGame/releases)
-- **夸克网盘**: https://pan.quark.cn/s/1000136902b5
-- **百度网盘**: https://pan.baidu.com/s/1Bpt2DZNvjzT6BpKr8RyG-A?pwd=94g6
-[![Get it on F-Droid](https://fdroid.gitlab.io/artwork/badge/get-it-on.png)](https://f-droid.org/packages/com.jstone.livegalgame/)
-
----
-
-## 桌面端
-
-**Windows / macOS 应用** - 专为语音聊天场景设计的智能助手
-
-### macOS 安装提示（未签名）
-
-- 当前开源版本未做 Apple 官方签名/公证，直接双击 DMG 可能提示“应用已损坏/来自未被认可的开发者”。
-- 推荐做法：在 Finder 中控制键+点按 DMG 内的 `LiveGalGame.app`，选择“打开”，在弹窗中再次“打开”，系统将对本次豁免。（参考 [macguide.leavelet.io](https://macguide.leavelet.io/Bike/appnotopen.html)）
-- 如仍被拦截，可在终端移除隔离属性：`sudo xattr -r -d com.apple.quarantine "/Applications/LiveGalGame.app"`（请替换为实际路径）。
-- 临时放宽 Gatekeeper（风险较高，装完建议恢复）：`sudo spctl --master-disable`，安装后 `sudo spctl --master-enable`。
-
-### 使用流程
-
-1. **创建对话对象**
-   - 填写对方的昵称、关系和备注
-   - 这些信息会帮助 AI 更好地理解场景
-
-2. **启动对话**
-   - 点击"开始对话"，浮动小窗出现
-   - 半透明设计，完美贴合你的聊天窗口
-
-3. **实时对话**
-   - 开始聊天，双语字幕实时显示
-   - 再也不用担心听漏或忘记
-
-4. **获取 AI 建议**
-   - 在关键时刻，AI 自动给出回复建议
-   - 每个选项都有情感分析和效果预测
-
-5. **看到效果**
-   - 选择回复后，好感度动画反馈
-   - 把"聊得好"变成可量化的成就感
-
-[查看桌面端详细文档](./desktop/README.md)
-
-### 桌面版界面
-以下为桌面端应用界面截图：
-
-1. **主界面**：可以在聊天过程中看到实时字幕及对话选项，帮助你保持 GalGame 节奏。
-<img width="100%" alt="桌面端界面 1" src="./desktop/docs/images/iwEdAqNwbmcDAQTRC0wF0QZmBrBJU3uUrci3xwkKJkQ2yLEBB9MAAAABVTtvOAgACaJpbQoAC9IAGo-x.png" />
-2. **配置LLM**：在这里选择你自己的模型，作为你的助手。
-<img width="100%" alt="桌面端界面 2" src="./desktop/docs/images/iwEcAqNwbmcDAQTRCWAF0QZABrCeJHHnYHS-2AkKJkQ2yLECB9MAAAABVTtvOAgACaJpbQoAC9IABCUe.png" />
-3. **轨迹记录**：记录对话历史与好感度变化，使你随时回顾并优化聊天策略。
-<img width="100%" alt="桌面端界面 3" src="./desktop/docs/images/07BF93BD-4390-4F52-A3DA-1BEBF18FB8F0.png" />
-
----
-
-## 🎬 演示视频
-
-B站视频：[【修复了GalGame玩家和女生聊天没有字幕的Bug】](https://www.bilibili.com/video/BV15Q1jBQEzq/?share_source=copy_web&vd_source=181e7acfd50ad37dbfacd601ca302c13)
-
-<img width="100%" alt="demo" src="https://github.com/user-attachments/assets/65dd6c6f-bf47-4bc0-9695-034c7faa290d" />
-
-
----
-
-## 🤝 加入我们
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Live-GalGame/LiveGalGame)
-可以先通过 deepwiki 看一下项目进展！
-**QQ 群：1074602400**
-
-欢迎自由开发，有活你就直接往里加！
-
-提交 Issue 和 Pull Request 都非常欢迎。
-
----
-
-## 📄 License
-
-本项目采用开源协议，详见 [LICENSE](./LICENSE)。
-
+MIT，与原项目一致，版权归原作者所有。详见 [LICENSE](./LICENSE)。
