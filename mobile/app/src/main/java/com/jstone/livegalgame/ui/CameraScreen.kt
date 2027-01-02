@@ -1779,17 +1779,8 @@ private fun CameraScreenContent(
         MapCompassOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 110.dp, top = 100.dp)
+                .padding(start = 104.dp, top = 92.dp)
                 .zIndex(3.5f)
-        )
-
-        // 左下角圆形小地图：圆直径 88dp，右缘正好到字幕起始的 100dp，
-        // 底部抬到按钮行上方，不挡底部按钮和字幕
-        CircularMiniMap(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 12.dp, bottom = 30.dp)
-                .zIndex(3.6f)
         )
 
         Column(
@@ -2325,10 +2316,10 @@ private fun PermissionGuideDialog(
 
 
 /**
- * 左下角圆形小地图：OSM 瓦片圆形裁剪，当前位置居中，地图随航向旋转
+ * 左上角圆形小地图：OSM 瓦片圆形裁剪，当前位置居中，地图随航向旋转
  * （航向朝上），固定 zoom 16。瓦片走免 key 的 OSM，失败切 CARTO，
  * 结果进 cacheDir 缓存，只在跨瓦片时才重新拉，不刷屏请求。
- * 没定位/没网/瓦片全失败时显示坐标占位，不崩。点圆沿用左上角卡片的
+ * 没定位/没网/瓦片全失败时显示坐标占位，不崩。点圆沿用原卡片的
  * 跳转逻辑：已装的百度/高德/谷歌优先，都没有给网页地图。
  */
 @Composable
@@ -2456,7 +2447,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
     }
     Box(
         modifier = modifier
-            .size(88.dp)
+            .size(96.dp)
             .clip(androidx.compose.foundation.shape.CircleShape)
             .background(Color(0xE60B111A))
             .border(
@@ -2550,8 +2541,9 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
 }
 
 /**
- * 左上角小地图/指南针/位置区：实时坐标+地名、指南针航向，
- * 点开可拉起已装的百度/高德/谷歌地图，没装给网页地图兜底。
+ * 左上角小地图区：圆形地图为主（96dp），指南针角度/地名/坐标在圆旁，
+ * 点文字展开选地图（百度/高德/谷歌/网页），点圆直接拉起已装地图。
+ * 不再单独堆一张卡，整体就是圆+三行小字。
  */
 @Composable
 private fun MapCompassOverlay(modifier: Modifier = Modifier) {
@@ -2585,46 +2577,30 @@ private fun MapCompassOverlay(modifier: Modifier = Modifier) {
     }
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xB30B111A))
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0x990B111A))
             .border(
-                1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f),
-                RoundedCornerShape(12.dp)
+                1.dp, Color(0xFF00E5FF).copy(alpha = 0.35f),
+                RoundedCornerShape(16.dp)
             )
-            .clickable { expanded = !expanded }
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 指南针：圆圈+指北针，航向变化实时转
-            Canvas(modifier = Modifier.size(34.dp)) {
-                val center = Offset(size.width / 2, size.height / 2)
-                val radius = size.minDimension / 2 - 2f
-                drawCircle(
-                    Color(0xFF00E5FF).copy(alpha = 0.6f), radius, center,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f)
-                )
-                val rad = Math.toRadians((-heading).toDouble())
-                val north = Offset(
-                    center.x + (sin(rad) * radius * 0.85f).toFloat(),
-                    center.y - (cos(rad) * radius * 0.85f).toFloat()
-                )
-                val south = Offset(
-                    center.x - (sin(rad) * radius * 0.85f).toFloat(),
-                    center.y + (cos(rad) * radius * 0.85f).toFloat()
-                )
-                drawLine(Color(0xFFFF2E88), center, north, strokeWidth = 3f)
-                drawLine(Color.White.copy(alpha = 0.7f), center, south, strokeWidth = 2f)
-                drawCircle(Color(0xFF00E5FF), 2.5f, center)
-            }
-            Column {
+            CircularMiniMap()
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 158.dp)
+                    .clickable { expanded = !expanded },
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
                     "指南针 $direction ${heading.toInt()}°",
                     color = Color(0xFF00E5FF), fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace, maxLines = 1
                 )
                 Text(
                     when {
@@ -2649,41 +2625,64 @@ private fun MapCompassOverlay(modifier: Modifier = Modifier) {
             enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 3 },
             exit = fadeOut(tween(150))
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(start = 104.dp)
+            ) {
                 if (lat != null && lon != null) {
                     if (installed("com.baidu.BaiduMap")) {
-                        TextButton(onClick = {
-                            openMap(
-                                "baidumap://map/marker?location=$lat,$lon" +
-                                    "&title=当前位置&src=LiveGalGame",
-                                "com.baidu.BaiduMap"
-                            )
-                        }) { Text("百度地图", color = Color(0xFF00E5FF), fontSize = 12.sp) }
+                        TextButton(
+                            contentPadding = PaddingValues(
+                                horizontal = 6.dp, vertical = 2.dp
+                            ),
+                            onClick = {
+                                openMap(
+                                    "baidumap://map/marker?location=$lat,$lon" +
+                                        "&title=当前位置&src=LiveGalGame",
+                                    "com.baidu.BaiduMap"
+                                )
+                            }
+                        ) { Text("百度地图", color = Color(0xFF00E5FF), fontSize = 11.sp) }
                     }
                     if (installed("com.autonavi.minimap")) {
-                        TextButton(onClick = {
-                            openMap(
-                                "androidamap://viewMap?sourceApplication=LiveGalGame" +
-                                    "&poiname=当前位置&lat=$lat&lon=$lon&dev=0",
-                                "com.autonavi.minimap"
-                            )
-                        }) { Text("高德地图", color = Color(0xFF00E5FF), fontSize = 12.sp) }
+                        TextButton(
+                            contentPadding = PaddingValues(
+                                horizontal = 6.dp, vertical = 2.dp
+                            ),
+                            onClick = {
+                                openMap(
+                                    "androidamap://viewMap?sourceApplication=LiveGalGame" +
+                                        "&poiname=当前位置&lat=$lat&lon=$lon&dev=0",
+                                    "com.autonavi.minimap"
+                                )
+                            }
+                        ) { Text("高德地图", color = Color(0xFF00E5FF), fontSize = 11.sp) }
                     }
                     if (installed("com.google.android.apps.maps")) {
-                        TextButton(onClick = {
-                            openMap(
-                                "geo:$lat,$lon?q=$lat,$lon(当前位置)",
-                                "com.google.android.apps.maps"
-                            )
-                        }) { Text("谷歌地图", color = Color(0xFF00E5FF), fontSize = 12.sp) }
+                        TextButton(
+                            contentPadding = PaddingValues(
+                                horizontal = 6.dp, vertical = 2.dp
+                            ),
+                            onClick = {
+                                openMap(
+                                    "geo:$lat,$lon?q=$lat,$lon(当前位置)",
+                                    "com.google.android.apps.maps"
+                                )
+                            }
+                        ) { Text("谷歌地图", color = Color(0xFF00E5FF), fontSize = 11.sp) }
                     }
-                    TextButton(onClick = {
-                        openMap(
-                            "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon" +
-                                "#map=16/$lat/$lon",
-                            null
-                        )
-                    }) { Text("网页地图", color = Color.White, fontSize = 12.sp) }
+                    TextButton(
+                        contentPadding = PaddingValues(
+                            horizontal = 6.dp, vertical = 2.dp
+                        ),
+                        onClick = {
+                            openMap(
+                                "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon" +
+                                    "#map=16/$lat/$lon",
+                                null
+                            )
+                        }
+                    ) { Text("网页地图", color = Color.White, fontSize = 11.sp) }
                 } else {
                     Text(
                         "还没定到位，授予精确位置后再试",
