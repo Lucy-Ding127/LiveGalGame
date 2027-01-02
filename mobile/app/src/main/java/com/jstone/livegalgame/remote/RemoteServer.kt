@@ -7,6 +7,7 @@ import com.jstone.livegalgame.ai.AgentQueue
 import com.jstone.livegalgame.ai.AiOption
 import com.jstone.livegalgame.ai.GalSettings
 import com.jstone.livegalgame.ai.GalState
+import com.jstone.livegalgame.ai.SensorFusion
 import com.jstone.livegalgame.overlay.OverlayService
 import org.json.JSONArray
 import org.json.JSONObject
@@ -353,7 +354,39 @@ object RemoteServer {
             .put("watchdog_restarts", watchdogRestarts)
             .put("via_tailnet", viaTailnet)
             .put("peer", peer.ifBlank { JSONObject.NULL })
+        val sensors = JSONObject()
+            .put("gyroscope", SensorFusion.hasGyroscope)
+            .put("accelerometer", SensorFusion.hasAccelerometer)
+            .put("magneticField", SensorFusion.hasMagneticField)
+            .put("rotationVector", SensorFusion.hasRotationVector)
+            .put("gameRotationVector", SensorFusion.hasGameRotationVector)
+            .put("pressure", SensorFusion.hasPressure)
+            .put("stepDetector", SensorFusion.hasStepDetector)
+            .put("usingRotationVector", SensorFusion.usingRotationVector)
+            .put("elevationDeg", SensorFusion.cameraElevationDeg.toDouble())
+            .put("headingDeg", SensorFusion.headingDeg.toDouble())
+            .put("pressureHpa", SensorFusion.pressureHpa?.toDouble()
+                ?: JSONObject.NULL)
+            .put("walking", SensorFusion.isWalking())
+            .put("statusText", SensorFusion.statusText())
+        val persons = JSONArray()
+        GalState.espPersons.value.forEach { person ->
+            persons.put(
+                JSONObject()
+                    .put("name", person.name)
+                    .put("distanceM", person.distanceM?.toDouble()
+                        ?: JSONObject.NULL)
+                    .put("heightCm", person.heightCm?.toDouble()
+                        ?: JSONObject.NULL)
+                    .put("heightMethod", person.heightMethod)
+                    .put("confidence", person.confidence)
+                    .put("bearingDeg", person.bearingDeg?.toDouble()
+                        ?: JSONObject.NULL)
+            )
+        }
         return JSONObject()
+            .put("sensors", sensors)
+            .put("persons", persons)
             .put("listening", GalState.listening.value)
             .put("overlayActive", GalState.overlayActive.value)
             .put("partial", GalState.partial.value)
