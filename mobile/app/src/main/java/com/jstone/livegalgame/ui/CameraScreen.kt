@@ -3699,7 +3699,7 @@ private fun EspOverlay(affectionLevel: Float) {
                     android.graphics.Typeface.MONOSPACE,
                     android.graphics.Typeface.BOLD
                 )
-                color = android.graphics.Color.BLACK
+                setColor(android.graphics.Color.BLACK)
             }
             val rowPaint = android.graphics.Paint().apply {
                 isAntiAlias = true
@@ -3794,7 +3794,7 @@ private fun EspOverlay(affectionLevel: Float) {
                 isAntiAlias = true
                 textSize = fontPx * 0.62f
                 typeface = android.graphics.Typeface.MONOSPACE
-                color = android.graphics.Color.BLACK
+                setColor(android.graphics.Color.BLACK)
                 textAlign = android.graphics.Paint.Align.RIGHT
             }
             val statusText = if (person.isPrimary) "LOCKED" else "SCAN"
