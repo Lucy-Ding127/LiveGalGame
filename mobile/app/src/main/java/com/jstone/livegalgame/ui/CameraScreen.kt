@@ -1868,6 +1868,37 @@ private fun CameraScreenContent(
     val affectionTopOffset = if (minimapEnabled) 156.dp else 48.dp
     val affectionBarWidth = 6.dp
 
+    // 左右分栏（竖屏上下分）：接收字幕一栏、回复选项一栏，互不重叠。
+    // 横屏字幕占左半屏、选项占右半屏；竖屏字幕占上半屏、选项占下半屏。
+    // 两栏都避开左上角圆地图和底部按钮行（底部留 64dp）。
+    val landscape = configuration.screenWidthDp > configuration.screenHeightDp
+    val captionMaxHeight = if (landscape) {
+        // 顶不进圆地图区（地图底约 156dp），底不进按钮行
+        (configuration.screenHeightDp.dp -
+            (if (minimapEnabled) 164.dp else 48.dp) - 64.dp)
+            .coerceAtLeast(80.dp)
+    } else {
+        (configuration.screenHeightDp.dp / 2 - 48.dp).coerceAtLeast(80.dp)
+    }
+    val optionsMaxHeight = if (landscape) {
+        (configuration.screenHeightDp.dp - 128.dp).coerceAtLeast(96.dp)
+    } else {
+        (configuration.screenHeightDp.dp / 2 - 72.dp).coerceAtLeast(96.dp)
+    }
+    // 字号自适应：半屏宽度下长句换行，历史越长字越小，窄横屏也降一档
+    val captionFontSize = when {
+        captionToShow.length > 600 -> 15.sp
+        captionToShow.length > 300 -> 17.sp
+        landscape && configuration.screenWidthDp < 720 -> 17.sp
+        else -> 20.sp
+    }
+    val optionFontSize =
+        if (landscape && configuration.screenWidthDp < 720) 15.sp else 17.sp
+    val captionScroll = rememberScrollState()
+    LaunchedEffect(captionToShow, captionScroll.maxValue) {
+        captionScroll.scrollTo(captionScroll.maxValue)
+    }
+
     val fallbackCaptionTop = (configuration.screenHeightDp.toFloat() * 0.6f).dp
     val fallbackBarHeight =
         (fallbackCaptionTop - affectionTopOffset).coerceAtLeast(0.dp)
@@ -1878,7 +1909,14 @@ private fun CameraScreenContent(
     val computedBarHeightPx = captionTopPx?.let { top ->
         max(0f, top - columnTopOffsetPx)
     }
-    val affectionBarHeight = computedBarHeightPx?.let { px -> with(density) { px.toDp() } } ?: fallbackBarHeight
+    // 竖屏字幕在上半屏，好感度条只排到屏幕中线，不跟字幕抢
+    val affectionBarHeight = if (landscape) {
+        computedBarHeightPx?.let { px -> with(density) { px.toDp() } }
+            ?: fallbackBarHeight
+    } else {
+        (configuration.screenHeightDp.dp / 2 - affectionTopOffset)
+            .coerceAtLeast(0.dp)
+    }
 
     val columnTopOffset = affectionTopOffset
 
@@ -1986,35 +2024,6 @@ private fun CameraScreenContent(
                     .zIndex(3f)
             )
 
-            // 字幕层：背景透明、只靠文字阴影保可读，出现/消失淡入上移；
-            // partial 高频更新时文字直接刷新，不做逐字动画免得拖慢字幕
-            AnimatedVisibility(
-                visible = captionToShow.isNotEmpty(),
-                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
-                exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 100.dp, bottom = 70.dp, end = 24.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .onGloballyPositioned { coordinates ->
-                            if (captionTopPx == null) {
-                                captionTopPx = coordinates.positionInRoot().y
-                            }
-                        }
-                ) {
-                    val shadow = Shadow(color = Color.Black, offset = Offset(3f, 3f), blurRadius = 10f)
-                    Text(
-                        text = captionToShow,
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        textAlign = TextAlign.Start,
-                        style = TextStyle(shadow = shadow)
-                    )
-                }
-            }
-
             // 底部小按钮行（高度与进度条接近）
             Row(
                 modifier = Modifier
@@ -2043,7 +2052,55 @@ private fun CameraScreenContent(
             }
         }
 
-        // AI 回复选项（右侧竖排，点选后按预测值增减好感度）
+        // 字幕层（分栏）：横屏只占左半屏、竖屏占上半屏，背景透明、
+        // 只靠文字阴影保可读；历史长了在栏内滚动并自动滚到最新一句，
+        // 不再横贯全屏压住右侧选项。partial 高频更新时文字直接刷新，
+        // 不做逐字动画免得拖慢字幕。
+        AnimatedVisibility(
+            visible = captionToShow.isNotEmpty(),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
+            modifier = Modifier
+                .align(
+                    if (landscape) Alignment.BottomStart else Alignment.TopStart
+                )
+                .then(
+                    if (landscape) Modifier.fillMaxWidth(0.5f)
+                    else Modifier.fillMaxWidth()
+                )
+                .padding(
+                    // 文字缩进避开左上角圆地图和好感度条那一列
+                    start = if (minimapEnabled) 120.dp else 16.dp,
+                    end = if (landscape) 12.dp else 16.dp,
+                    top = if (landscape) 0.dp else 48.dp,
+                    // 横屏底部留给按钮行和进度条
+                    bottom = if (landscape) 64.dp else 0.dp
+                )
+                .zIndex(3f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = captionMaxHeight)
+                    .verticalScroll(captionScroll)
+                    .onGloballyPositioned { coordinates ->
+                        captionTopPx = coordinates.positionInRoot().y
+                    }
+            ) {
+                val shadow = Shadow(color = Color.Black, offset = Offset(3f, 3f), blurRadius = 10f)
+                Text(
+                    text = captionToShow,
+                    color = Color.White,
+                    fontSize = captionFontSize,
+                    lineHeight = (captionFontSize.value * 1.25f).sp,
+                    textAlign = TextAlign.Start,
+                    style = TextStyle(shadow = shadow),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // AI 回复选项（分栏：横屏只占右半屏、竖屏占下半屏，
+        // 点选后按预测值增减好感度；错误/等待提示也只在这一栏里）
         // 文字背景透明、无底框，只靠阴影保可读；出现淡入右滑、消失淡出
         var shownOptions by remember { mutableStateOf<List<AiOption>>(emptyList()) }
         var shownError by remember { mutableStateOf<String?>(null) }
@@ -2058,17 +2115,32 @@ private fun CameraScreenContent(
             enter = fadeIn(tween(240)) + slideInHorizontally(tween(240)) { it / 4 },
             exit = fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 4 },
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 24.dp)
-                .fillMaxWidth(0.45f)
+                .align(
+                    if (landscape) Alignment.CenterEnd
+                    else Alignment.BottomStart
+                )
+                .then(
+                    if (landscape) Modifier.fillMaxWidth(0.5f)
+                    else Modifier.fillMaxWidth()
+                )
+                .padding(
+                    start = if (landscape) 12.dp else 16.dp,
+                    end = 16.dp,
+                    bottom = if (landscape) 0.dp else 64.dp
+                )
                 .zIndex(4f)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = optionsMaxHeight)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 shownError?.let { error ->
                     Text(
                         text = error,
                         color = Color(0xFFFF8A80),
-                        fontSize = 14.sp,
+                        fontSize = if (optionFontSize.value < 17f) 13.sp else 14.sp,
                         style = TextStyle(
                             shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
                         ),
@@ -2092,10 +2164,13 @@ private fun CameraScreenContent(
                         Text(
                             text = "▸ " + option.text + "  ",
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = optionFontSize,
+                            lineHeight = (optionFontSize.value * 1.25f).sp,
+                            textAlign = TextAlign.Start,
                             style = TextStyle(
                                 shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
-                            )
+                            ),
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Text(
                             text = "(" + (if (option.delta >= 0) "+" else "") +
@@ -2613,7 +2688,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                                 conn.readTimeout = 4000
                                 conn.setRequestProperty(
                                     "User-Agent",
-                                    "LiveGalGame/1.11.1 (Android; personal minimap)"
+                                    "LiveGalGame/1.11.2 (Android; personal minimap)"
                                 )
                                 conn.inputStream.use { it.readBytes() }
                             }.getOrNull()
