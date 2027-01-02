@@ -319,6 +319,17 @@ object GalState {
     val locationName = mutableStateOf("")
     val locationAccuracyM = mutableStateOf(-1f)
     val agentWaiting = mutableStateOf(false)
+    /**
+     * 好感度飘字事件：(序号, 变化百分点)。点选选项、触发事件这类
+     * 离散变化才飘；环境衰减和说话微涨不飘，免得条边一直刷数字。
+     */
+    val affectionFloatEvent = mutableStateOf<Pair<Long, Int>?>(null)
+    private var affectionFloatSeq = 0L
+
+    fun floatAffection(deltaPoints: Int) {
+        if (deltaPoints == 0) return
+        affectionFloatEvent.value = (++affectionFloatSeq) to deltaPoints
+    }
     val agentLastSeenMs = mutableStateOf(0L)
 
     // 上一句声纹标签：短句证据不足时沿用，避免乱判「对方」
