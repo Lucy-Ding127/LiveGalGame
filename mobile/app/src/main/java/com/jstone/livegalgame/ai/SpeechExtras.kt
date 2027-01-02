@@ -69,8 +69,61 @@ object SpeechExtras {
         return extractor
     }
 
-    /** 从一段 16kHz 单声道采样算声纹向量；失败返回 null。 */
-    fun embedding(context: Context, audio: FloatArray): FloatArray? {
+    /**
+     * 声纹统一预处理（录入与识别共用同一条管道，这是修误判的关键）：
+     * 输入必须是原始 16kHz 单声道采样（PCM16/32768），不能喂 AGC 处理后
+     * 的音频。步骤：按帧能量裁掉句首句尾静音（留 0.1 秒垫）→ 响度归一化
+     * （整段 RMS 拉到 0.09，增益钳制 0.4~4 倍）。以前录入是原始音裁静音、
+     * 识别是 AGC 后带整段静音，两边不一致，相似度被系统性拉低。
+     * 返回处理后采样与裁后时长（秒）；没人声返回 null。
+     */
+    private fun prepareAudio(audio: FloatArray): Pair<FloatArray, Double>? {
+        if (audio.size < 3200) return null
+        val frame = 320 // 20ms
+        val frames = audio.size / frame
+        if (frames < 10) return null
+        val frameRms = DoubleArray(frames)
+        var peak = 0.0
+        for (f in 0 until frames) {
+            var acc = 0.0
+            for (j in 0 until frame) {
+                val s = audio[f * frame + j]
+                acc += s * s
+            }
+            frameRms[f] = sqrt(acc / frame)
+            if (frameRms[f] > peak) peak = frameRms[f]
+        }
+        if (peak < 0.008) return null
+        val threshold = maxOf(0.006, peak * 0.06)
+        var first = 0
+        while (first < frames && frameRms[first] < threshold) first++
+        var last = frames - 1
+        while (last > first && frameRms[last] < threshold) last--
+        val pad = 1600 // 0.1 秒
+        val start = (first * frame - pad).coerceAtLeast(0)
+        val end = ((last + 1) * frame + pad).coerceAtMost(audio.size)
+        if (end - start < 3200) return null
+        var sumSquares = 0.0
+        for (i in start until end) sumSquares += audio[i] * audio[i]
+        val rms = sqrt(sumSquares / (end - start))
+        if (rms <= 0) return null
+        val gain = (0.09 / rms).coerceIn(0.4, 4.0).toFloat()
+        val prepared = FloatArray(end - start) {
+            (audio[start + it] * gain).coerceIn(-1f, 1f)
+        }
+        return prepared to (end - start) / 16000.0
+    }
+
+    private fun normalize(vector: FloatArray): FloatArray? {
+        var norm = 0.0
+        vector.forEach { norm += it * it }
+        if (norm <= 0) return null
+        val scale = (1.0 / sqrt(norm)).toFloat()
+        return FloatArray(vector.size) { vector[it] * scale }
+    }
+
+    /** 对已预处理采样直接提向量（内部用，不再做预处理）。 */
+    private fun rawEmbedding(context: Context, audio: FloatArray): FloatArray? {
         val engine = extractor(context) ?: return null
         return runCatching {
             synchronized(engine) {
@@ -85,6 +138,83 @@ object SpeechExtras {
                 }
             }
         }.onFailure { Log.e("SpeechExtras", "embedding failed", it) }.getOrNull()
+    }
+
+    /**
+     * 多窗 embedding 平均：超过 3 秒的句子切 3 秒窗、步长 1.5 秒
+     * （最多 6 窗均匀取），每窗向量归一化后平均再归一化。
+     * 单窗容易被某一小段噪声/停顿带偏，多窗平均更稳。
+     */
+    private fun multiWindowEmbedding(
+        context: Context, prepared: FloatArray
+    ): FloatArray? {
+        val window = 48000 // 3 秒
+        val starts = if (prepared.size <= window) listOf(0) else {
+            val all = ArrayList<Int>()
+            var start = 0
+            while (start + window <= prepared.size) {
+                all.add(start)
+                start += 24000
+            }
+            val lastStart = prepared.size - window
+            if (all.last() != lastStart) all.add(lastStart)
+            if (all.size <= 6) all else (0 until 6).map {
+                all[it * (all.size - 1) / 5]
+            }.distinct()
+        }
+        val vectors = starts.mapNotNull { start ->
+            val slice = prepared.copyOfRange(
+                start, minOf(start + window, prepared.size)
+            )
+            rawEmbedding(context, slice)?.let { normalize(it) }
+        }
+        if (vectors.isEmpty()) return null
+        val dim = vectors[0].size
+        if (vectors.any { it.size != dim }) return null
+        val average = FloatArray(dim)
+        for (vector in vectors) {
+            for (i in 0 until dim) average[i] += vector[i] / vectors.size
+        }
+        return normalize(average)
+    }
+
+    /**
+     * 从一段原始 16kHz 单声道采样算声纹向量（统一预处理+多窗平均）；
+     * 失败或没人声返回 null。录入与识别都走这里，管道完全一致。
+     */
+    fun embedding(context: Context, audio: FloatArray): FloatArray? {
+        val prepared = prepareAudio(audio)?.first ?: return null
+        return multiWindowEmbedding(context, prepared)
+    }
+
+    data class SpeakerAnalysis(
+        val similarity: Double,
+        /** 这句的声纹向量（已归一化），自适应更新用。 */
+        val embedding: FloatArray,
+        /** 裁静音后时长（秒），短句判断用。 */
+        val voicedSec: Double
+    )
+
+    /** 整句声纹分析：相似度+向量+有效时长，一次算完。 */
+    fun analyzeSpeaker(
+        context: Context, mine: FloatArray, audio: FloatArray
+    ): SpeakerAnalysis? {
+        val (prepared, voicedSec) = prepareAudio(audio) ?: return null
+        val current = multiWindowEmbedding(context, prepared) ?: return null
+        val similarity = cosine(current, mine) ?: return null
+        return SpeakerAnalysis(similarity, current, voicedSec)
+    }
+
+    /** 自适应更新：旧声纹向高置信新句缓慢靠拢（小权重），再归一化。 */
+    fun blendEmbedding(
+        old: FloatArray, current: FloatArray, weight: Float
+    ): FloatArray? {
+        if (old.size != current.size || old.isEmpty()) return null
+        val normalizedCurrent = normalize(current) ?: return null
+        val blended = FloatArray(old.size) {
+            old[it] * (1f - weight) + normalizedCurrent[it] * weight
+        }
+        return normalize(blended)
     }
 
     /** 两个声纹向量的余弦相似度；维度不一致或零向量返回 null。 */
@@ -103,15 +233,13 @@ object SpeechExtras {
     }
 
     /** 这段音频与本人声纹的相似度（0~1 附近）；算不出返回 null。 */
-    fun similarity(context: Context, mine: FloatArray, audio: FloatArray): Double? {
-        val current = embedding(context, audio) ?: return null
-        return cosine(current, mine)
-    }
+    fun similarity(context: Context, mine: FloatArray, audio: FloatArray): Double? =
+        analyzeSpeaker(context, mine, audio)?.similarity
 
     /** 与本人声纹余弦相似度 >= 阈值判「我」，否则「对方」。 */
     fun speakerLabel(
         context: Context, mine: FloatArray, audio: FloatArray,
-        threshold: Double = 0.55
+        threshold: Double = 0.45
     ): String? {
         val similarity = similarity(context, mine, audio) ?: return null
         return if (similarity >= threshold) "我" else "对方"
