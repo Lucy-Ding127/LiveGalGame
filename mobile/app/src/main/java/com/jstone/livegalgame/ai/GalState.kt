@@ -105,20 +105,15 @@ object GalSettings {
                 word.toCharArray().joinToString(" ") + " :2.0"
             }
 
-    fun saveEmbedding(context: Context, embedding: FloatArray) {
+    private fun encodeEmbedding(embedding: FloatArray): String {
         val buffer = ByteBuffer.allocate(embedding.size * 4)
             .order(ByteOrder.LITTLE_ENDIAN)
         embedding.forEach { buffer.putFloat(it) }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(
-                "speaker_embedding",
-                Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
-            ).apply()
+        return Base64.encodeToString(buffer.array(), Base64.NO_WRAP)
     }
 
-    fun loadEmbedding(context: Context): FloatArray? {
-        val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString("speaker_embedding", null) ?: return null
+    private fun decodeEmbedding(encoded: String?): FloatArray? {
+        if (encoded == null) return null
         return runCatching {
             val bytes = Base64.decode(encoded, Base64.NO_WRAP)
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -126,16 +121,100 @@ object GalSettings {
         }.getOrNull()
     }
 
+    /**
+     * 保存声纹。isEnrollment=true 是照读录入：同时存一份录入原件备份
+     * 并清零自适应计数，之后自适应更新只改当前声纹，可随时还原。
+     */
+    fun saveEmbedding(
+        context: Context, embedding: FloatArray, isEnrollment: Boolean = false
+    ) {
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString("speaker_embedding", encodeEmbedding(embedding))
+        if (isEnrollment) {
+            editor.putString(
+                "speaker_embedding_enrolled", encodeEmbedding(embedding)
+            ).putInt("speaker_adaptive_count", 0)
+        }
+        editor.apply()
+    }
+
+    fun loadEmbedding(context: Context): FloatArray? = decodeEmbedding(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("speaker_embedding", null)
+    )
+
     fun clearEmbedding(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove("speaker_embedding")
+            .remove("speaker_embedding_enrolled")
+            .remove("speaker_adaptive_count")
             .remove("speaker_last_similarity").apply()
     }
 
-    /** 声纹判定阈值：默认标准 0.55，宽松 0.45，严格 0.65，可滑杆细调。 */
-    fun speakerThreshold(context: Context): Float =
+    /** 还原到照读录入时的声纹原件（清掉自适应更新的偏移）。 */
+    fun resetEmbeddingToEnrolled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val enrolled = prefs.getString("speaker_embedding_enrolled", null)
+            ?: return false
+        prefs.edit().putString("speaker_embedding", enrolled)
+            .putInt("speaker_adaptive_count", 0).apply()
+        return true
+    }
+
+    /** 自适应更新声纹：默认开，高置信判「我」的句子缓慢更新，越用越准。 */
+    fun speakerAdaptive(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getFloat("speaker_threshold", 0.55f).coerceIn(0.35f, 0.75f)
+            .getBoolean("speaker_adaptive", true)
+
+    fun saveSpeakerAdaptive(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("speaker_adaptive", enabled).apply()
+    }
+
+    fun speakerAdaptiveCount(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt("speaker_adaptive_count", 0)
+
+    fun recordAdaptiveUpdate(context: Context, embedding: FloatArray) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("speaker_embedding", encodeEmbedding(embedding))
+            .putInt(
+                "speaker_adaptive_count",
+                prefs.getInt("speaker_adaptive_count", 0) + 1
+            ).apply()
+    }
+
+    /**
+     * 声纹判定阈值：默认宽松 0.45（本人常被误判「对方」下调的），
+     * 标准 0.55，严格 0.65，可滑杆细调。旧版存的默认 0.55 一次性
+     * 迁移到 0.45；迁移后用户再手动调回 0.55 不会被再次改动。
+     */
+    fun speakerThreshold(context: Context): Float {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("speaker_threshold_v1111", false)) {
+            val editor = prefs.edit()
+                .putBoolean("speaker_threshold_v1111", true)
+            if (prefs.getFloat("speaker_threshold", 0.45f) == 0.55f) {
+                editor.putFloat("speaker_threshold", 0.45f)
+            }
+            editor.apply()
+        }
+        return prefs.getFloat("speaker_threshold", 0.45f).coerceIn(0.35f, 0.75f)
+    }
+
+    /** 二级菜单卡片拖动位置记忆（像素偏移，相对居中），按菜单分别存。 */
+    fun menuOffset(context: Context, key: String): Pair<Float, Float> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getFloat("menu_${key}_offset_x", 0f) to
+            prefs.getFloat("menu_${key}_offset_y", 0f)
+    }
+
+    fun saveMenuOffset(context: Context, key: String, x: Float, y: Float) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat("menu_${key}_offset_x", x)
+            .putFloat("menu_${key}_offset_y", y).apply()
+    }
 
     fun saveSpeakerThreshold(context: Context, threshold: Float) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -242,7 +321,16 @@ object GalState {
     val agentWaiting = mutableStateOf(false)
     val agentLastSeenMs = mutableStateOf(0L)
 
-    /** 整句后处理：标点恢复 + 声纹标签。任何一步失败都原样返回，绝不丢句。 */
+    // 上一句声纹标签：短句证据不足时沿用，避免乱判「对方」
+    private var lastSpeakerLabel: String? = null
+    private var lastSpeakerAtMs: Long = 0
+
+    /**
+     * 整句后处理：标点恢复 + 声纹标签。任何一步失败都原样返回，绝不丢句。
+     * 标签带相似度数值【我·0.52】方便看与阈值的差距；有效时长不足
+     * 1.5 秒的短句不判，沿用 2 分钟内上一句的标签【我·沿用】，
+     * 没有上一句就不贴标签。高置信判「我」且够长时缓慢自适应更新声纹。
+     */
     fun processSentence(context: Context, text: String, audio: FloatArray?): String {
         var result = text.trim()
         if (result.isBlank()) return result
@@ -251,17 +339,43 @@ object GalState {
                 .getOrDefault(result)
         }
         val mine = GalSettings.loadEmbedding(context)
-        if (mine != null && audio != null && audio.size >= 16000) {
-            val similarity = runCatching {
-                SpeechExtras.similarity(context, mine, audio)
+        if (mine != null && audio != null && audio.size >= 8000) {
+            val analysis = runCatching {
+                SpeechExtras.analyzeSpeaker(context, mine, audio)
             }.getOrNull()
-            if (similarity != null) {
-                // 存下来给设置页看，方便对照阈值调宽松/严格
-                GalSettings.saveLastSimilarity(context, similarity)
-                val label =
-                    if (similarity >= GalSettings.speakerThreshold(context)) "我"
-                    else "对方"
-                result = "【$label】$result"
+            if (analysis != null) {
+                val now = System.currentTimeMillis()
+                if (analysis.voicedSec < 1.5) {
+                    val inherited = lastSpeakerLabel?.takeIf {
+                        now - lastSpeakerAtMs < 120_000
+                    }
+                    if (inherited != null) {
+                        result = "【$inherited·沿用】$result"
+                        lastSpeakerAtMs = now
+                    }
+                } else {
+                    // 存下来给设置页看，方便对照阈值调宽松/严格
+                    GalSettings.saveLastSimilarity(context, analysis.similarity)
+                    val threshold = GalSettings.speakerThreshold(context)
+                    val label =
+                        if (analysis.similarity >= threshold) "我" else "对方"
+                    val score = String.format(
+                        java.util.Locale.US, "%.2f", analysis.similarity
+                    )
+                    result = "【$label·$score】$result"
+                    lastSpeakerLabel = label
+                    lastSpeakerAtMs = now
+                    // 自适应：相似度明显高于阈值（至少 0.65）才更新，
+                    // 权重 0.05 缓慢靠拢，别人偶然高分也带不偏多少
+                    if (label == "我" && analysis.voicedSec >= 2.0 &&
+                        analysis.similarity >= maxOf(threshold + 0.15f, 0.65f) &&
+                        GalSettings.speakerAdaptive(context)
+                    ) {
+                        SpeechExtras.blendEmbedding(
+                            mine, analysis.embedding, 0.05f
+                        )?.let { GalSettings.recordAdaptiveUpdate(context, it) }
+                    }
+                }
             }
         }
         return result
