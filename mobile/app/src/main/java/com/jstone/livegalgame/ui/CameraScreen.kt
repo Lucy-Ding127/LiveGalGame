@@ -67,6 +67,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 // CompositionLocalProvider / LocalMinimumTouchTargetEnforcement removed to avoid dependency on material
@@ -370,6 +372,13 @@ fun CameraScreen(
     val aiLoadingState = remember { mutableStateOf(false) }
     val aiErrorState = remember { mutableStateOf<String?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
+    // 首次启动权限引导：没走完过就自动弹出，设置里可重新打开
+    var showPermissionGuide by remember {
+        mutableStateOf(!GalSettings.permissionGuideDone(context))
+    }
+    var permissionGuideAutoClose by remember {
+        mutableStateOf(!GalSettings.permissionGuideDone(context))
+    }
     // 选完回复后自己会把这句说出口：这段时间识别到的多半是自己的声音，
     // 要忽略，否则会把自己的回复当成对方的话再分析一遍
     val aiSuppressUntilState = remember { mutableStateOf(0L) }
@@ -723,6 +732,16 @@ fun CameraScreen(
     }
 
     // --- UI 界面 ---
+
+    if (showPermissionGuide) {
+        PermissionGuideDialog(
+            autoCloseWhenAllGranted = permissionGuideAutoClose,
+            onClose = {
+                GalSettings.savePermissionGuideDone(context)
+                showPermissionGuide = false
+            }
+        )
+    }
 
     if (isIntervalDialogVisible) {
         AlertDialog(
@@ -1470,6 +1489,13 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             lastSimilarity = GalSettings.lastSimilarity(context)
                         }) { Text("刷新", color = Color(0xFF8AB4F8)) }
                     }
+                    TextButton(onClick = {
+                        permissionGuideAutoClose = false
+                        showPermissionGuide = true
+                        closeSettings()
+                    }) {
+                        Text("重新打开权限引导", color = Color(0xFF00E5FF))
+                    }
                     Text("人物检测框（本地检测，不上传画面）", color = Color(0xFF00E5FF), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "角标框锁人、骨骼线、头顶名字/距离/年龄/身高（估算）。" +
@@ -2044,6 +2070,213 @@ private fun CameraScreenContent(
                     .background(Color.White.copy(alpha = flashAlpha))
                     .zIndex(10f)
             )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String, purpose: String,
+    isGranted: Boolean, action: (() -> Unit)?
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                (if (isGranted) "✓ " else "○ ") + title,
+                color = if (isGranted) Color(0xFF7BC47F)
+                else Color.White,
+                fontSize = 15.sp
+            )
+            Text(
+                purpose, color = Color(0xFF9FB3C8),
+                fontSize = 12.sp
+            )
+        }
+        if (isGranted) {
+            Text(
+                "已授予", color = Color(0xFF7BC47F),
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        } else if (action != null) {
+            TextButton(onClick = action) {
+                Text("去授予", color = Color(0xFFFF2E88))
+            }
+        }
+    }
+}
+
+/** 首次启动权限引导：逐项说明用途、一键授予、状态实时刷新，可跳过。 */
+@Composable
+private fun PermissionGuideDialog(
+    autoCloseWhenAllGranted: Boolean,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    // 从系统设置页回来后状态要刷新，引导开着时每 700ms 重查一次
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(700)
+            tick++
+        }
+    }
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { tick++ }
+    fun granted(permission: String): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, permission
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    // tick 参与重组，状态才随刷新更新
+    val micGranted = tick >= 0 && granted(android.Manifest.permission.RECORD_AUDIO)
+    val cameraGranted = granted(android.Manifest.permission.CAMERA)
+    val notificationGranted = Build.VERSION.SDK_INT < 33 ||
+        granted(android.Manifest.permission.POST_NOTIFICATIONS)
+    val overlayGranted = Settings.canDrawOverlays(context)
+    val batteryGranted = runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE)
+            as android.os.PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }.getOrDefault(false)
+    val allGranted = micGranted && cameraGranted && notificationGranted &&
+        overlayGranted && batteryGranted
+    LaunchedEffect(allGranted) {
+        if (allGranted && autoCloseWhenAllGranted) {
+            delay(600)
+            onClose()
+        }
+    }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x99000000)),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(tween(260)) { it / 4 } + fadeIn(tween(260)),
+                exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(200))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 680.dp)
+                        .fillMaxHeight(0.82f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xF20B111A))
+                        .border(
+                            1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "权限引导", color = Color(0xFF00E5FF), fontSize = 20.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "这些权限都在本机用，不上传画面和声音。逐项点「去授予」，都绿了就能完整用了；也可以先跳过，之后在设置里重新打开。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    PermissionRow(
+                        "麦克风", "离线语音识别、声纹录入和分人",
+                        micGranted
+                    ) {
+                        runtimeLauncher.launch(
+                            arrayOf(android.Manifest.permission.RECORD_AUDIO)
+                        )
+                    }
+                    PermissionRow(
+                        "相机", "画面预览和人物检测框",
+                        cameraGranted
+                    ) {
+                        runtimeLauncher.launch(
+                            arrayOf(android.Manifest.permission.CAMERA)
+                        )
+                    }
+                    PermissionRow(
+                        "悬浮窗（显示在其他应用上层）",
+                        "切到别的 App 时字幕和选项还浮在上面",
+                        overlayGranted
+                    ) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                        }
+                    }
+                    PermissionRow(
+                        "通知", "常驻保活通知，远程接口切后台不断",
+                        notificationGranted
+                    ) {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            runtimeLauncher.launch(
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
+                            )
+                        }
+                    }
+                    PermissionRow(
+                        "忽略电池优化", "后台监听和远程接口不被系统杀掉",
+                        batteryGranted
+                    ) {
+                        val opened = runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                            true
+                        }.getOrDefault(false)
+                        if (!opened) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        }
+                    }
+                    PermissionRow(
+                        "陀螺仪 / 加速度计 / 磁力计",
+                        "算手机俯仰角和方位，推距离身高；传感器不用授权，直接可用",
+                        true, null
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onClose) {
+                            Text("先跳过", color = Color.White)
+                        }
+                        TextButton(onClick = onClose) {
+                            Text(
+                                if (allGranted) "全部授予，进入主界面"
+                                else "进入主界面",
+                                color = Color(0xFF00E5FF), fontSize = 16.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
