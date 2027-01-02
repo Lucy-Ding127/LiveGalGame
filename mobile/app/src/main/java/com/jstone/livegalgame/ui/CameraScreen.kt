@@ -19,6 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.AnimatedVisibility
@@ -754,40 +758,90 @@ fun CameraScreen(
     }
 
     if (isIntervalDialogVisible) {
-        AlertDialog(
+        val intervalMenu = rememberDraggableMenu("cg_interval")
+        androidx.compose.ui.window.Dialog(
             onDismissRequest = { isIntervalDialogVisible = false },
-            title = { Text("调整CG更新间隔") },
-            text = {
-                Column {
-                    Text("拖动滑块来设定画面更新的间隔时间")
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Slider(
-                        value = pendingIntervalSec,
-                        onValueChange = { pendingIntervalSec = it.coerceIn(minIntervalSec, maxIntervalSec) },
-                        valueRange = minIntervalSec..maxIntervalSec
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(String.format("%.1f 秒", pendingIntervalSec))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val clamped = pendingIntervalSec.coerceIn(minIntervalSec, maxIntervalSec)
-                    val newIntervalMs = (clamped * 1000f).roundToInt().toLong()
-                    updateIntervalMs = newIntervalMs
-                    progress = 0f
-                    timeRemainingSec = newIntervalMs / 1000f
-                    isIntervalDialogVisible = false
-                }) {
-                    Text("确定")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { isIntervalDialogVisible = false }) {
-                    Text("取消")
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false
+            )
+        ) {
+            ClearDialogDim()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Transparent)
+                    .onSizeChanged { intervalMenu.onParentSize(it) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { isIntervalDialogVisible = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(modifier = Modifier.menuCardPosition(intervalMenu)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(0.80f)
+                            .widthIn(max = 360.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xD10B111A))
+                            .border(
+                                1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f),
+                                RoundedCornerShape(16.dp)
+                            )
+                            .clickable(
+                                interactionSource =
+                                    remember { MutableInteractionSource() },
+                                indication = null
+                            ) {}
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        DraggableMenuTitle(intervalMenu, "调整CG更新间隔")
+                        Text(
+                            "拖动滑块来设定画面更新的间隔时间",
+                            color = Color.White, fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Slider(
+                            value = pendingIntervalSec,
+                            onValueChange = {
+                                pendingIntervalSec =
+                                    it.coerceIn(minIntervalSec, maxIntervalSec)
+                            },
+                            valueRange = minIntervalSec..maxIntervalSec
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            String.format("%.1f 秒", pendingIntervalSec),
+                            color = Color.White, fontSize = 12.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = {
+                                isIntervalDialogVisible = false
+                            }) {
+                                Text("取消", color = Color.White)
+                            }
+                            TextButton(onClick = {
+                                val clamped = pendingIntervalSec
+                                    .coerceIn(minIntervalSec, maxIntervalSec)
+                                val newIntervalMs =
+                                    (clamped * 1000f).roundToInt().toLong()
+                                updateIntervalMs = newIntervalMs
+                                progress = 0f
+                                timeRemainingSec = newIntervalMs / 1000f
+                                isIntervalDialogVisible = false
+                            }) {
+                                Text("确定", color = Color(0xFF00E5FF))
+                            }
+                        }
+                    }
+                    DraggableMenuEdges(intervalMenu)
                 }
             }
-        )
+        }
     }
 
     if (showAiSettings) {
@@ -824,6 +878,12 @@ fun CameraScreen(
         var lastSimilarity by remember {
             mutableStateOf(GalSettings.lastSimilarity(context))
         }
+        var speakerAdaptive by remember {
+            mutableStateOf(GalSettings.speakerAdaptive(context))
+        }
+        var adaptiveCount by remember {
+            mutableStateOf(GalSettings.speakerAdaptiveCount(context))
+        }
         var espConfig by remember { mutableStateOf(GalSettings.espConfig(context)) }
         var espName by remember { mutableStateOf(espConfig.profileName) }
         var espRelation by remember { mutableStateOf(espConfig.profileRelation) }
@@ -850,6 +910,7 @@ fun CameraScreen(
         val settingsLandscape =
             settingsConfig.screenWidthDp > settingsConfig.screenHeightDp
         var settingsVisible by remember { mutableStateOf(false) }
+        val settingsMenu = rememberDraggableMenu("settings")
         LaunchedEffect(Unit) { settingsVisible = true }
         fun closeSettings() {
             if (!settingsVisible) return
@@ -870,6 +931,7 @@ fun CameraScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Transparent)
+                    .onSizeChanged { settingsMenu.onParentSize(it) }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -881,6 +943,7 @@ fun CameraScreen(
                     enter = slideInVertically(tween(260)) { it / 4 } + fadeIn(tween(260)),
                     exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(200))
                 ) {
+                Box(modifier = Modifier.menuCardPosition(settingsMenu)) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(if (settingsLandscape) 0.44f else 0.80f)
@@ -906,13 +969,19 @@ fun CameraScreen(
                     LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
                     LocalTextStyle provides TextStyle(fontSize = 12.sp)
                 ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DraggableMenuTitle(
+                        settingsMenu,
+                        if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）"
+                        else "添加 AI 渠道"
+                    )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color(0xFF00E5FF), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "分析方案（二选一，切换立即生效）当前生效：" +
                             if (analysisMode == "agent") "绑定 Agent" else "第三方 AI 渠道",
@@ -998,7 +1067,7 @@ wait 是长轮询等待秒数（0~30），建议 25。没句子时请求会挂�
 - affectionPercent：当前好感度 0~100，越高关系越亲近，给选项时语气可随之调整。
 
 【句子标签与错字】
-句首【我】=用户本人在说话；【对方】=对话的另一方在说话；没标签=没录声纹或没判断出来，按上下文推断谁说的。
+句首【我·0.52】=用户本人在说话，数字是声纹相似度；【对方·0.31】=对话的另一方在说话；【我·沿用】是短句沿用上一句判断；没标签=没录声纹或没判断出来，按上下文推断谁说的。
 语音识别可能有错字、同音字、标点不准，按语义理解，不要纠结字面，更不要在选项里指出错字。
 
 【回填选项】
@@ -1367,8 +1436,10 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     Text(enrollStatus, color = Color.White, fontSize = 12.sp)
                     Text(
                         "点开始后照着念下面四句，念完一句停一下会自动跳下一句。" +
-                            "安静环境、离手机一臂远、正常音量，四句念完最准（约 15 秒）。" +
-                            "旧声纹在新录成功前不会被覆盖。",
+                            "录之前先关电视、风扇和音乐，旁边的人先别说话；" +
+                            "离手机一臂远、用平时说话的距离和音量，别贴太近也别喊，" +
+                            "四句念完最准（约 15 秒）。旧声纹在新录成功前不会被覆盖。" +
+                            "本版录入与识别统一了音频管道，升级后建议重新录入一次。",
                         color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     ENROLL_PROMPTS.forEachIndexed { index, prompt ->
@@ -1424,8 +1495,10 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                             )
                                             if (result != null) {
                                                 GalSettings.saveEmbedding(
-                                                    context, result.embedding
+                                                    context, result.embedding,
+                                                    isEnrollment = true
                                                 )
+                                                adaptiveCount = 0
                                                 enrollStep = ENROLL_PROMPTS.size
                                                 enrollStatus =
                                                     "已录入本人声纹（${result.segmentCount} 句平均，" +
@@ -1461,18 +1534,45 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                 GalSettings.clearEmbedding(context)
                                 enrollStep = -1
                                 lastSimilarity = -1f
+                                adaptiveCount = 0
                                 enrollStatus = "已清除声纹，不再标【我/对方】"
                             }
                         ) { Text("清除声纹", color = Color.White) }
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            enabled = !enrolling && adaptiveCount > 0,
+                            onClick = {
+                                if (GalSettings.resetEmbeddingToEnrolled(context)) {
+                                    adaptiveCount = 0
+                                    enrollStatus = "已还原到录入时的声纹"
+                                }
+                            }
+                        ) { Text("还原录入声纹", color = Color.White) }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = speakerAdaptive,
+                            onCheckedChange = {
+                                speakerAdaptive = it
+                                GalSettings.saveSpeakerAdaptive(context, it)
+                            }
+                        )
+                        Text(
+                            "自适应更新声纹（高置信判【我】时缓慢更新" +
+                                if (adaptiveCount > 0) "，已更新 $adaptiveCount 次）"
+                                else "）",
+                            color = Color.White, fontSize = 12.sp
+                        )
                     }
                     Text(
                         "判定阈值 " + String.format("%.2f", speakerThreshold) +
-                            "：相似度达到它才判【我】。自己常被判【对方】就调宽松，" +
-                            "别人常被判【我】就调严格。",
+                            "（默认宽松 0.45）：相似度达到它才判【我】，每句标签" +
+                            "带相似度数值。自己常被判【对方】就调宽松，" +
+                            "别人常被判【我】就调严格。不足 1.5 秒的短句不判，" +
+                            "沿用上一句标签。",
                         color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(0.45f to "宽松 0.45", 0.55f to "标准 0.55", 0.65f to "严格 0.65")
+                        listOf(0.45f to "宽松 0.45（默认）", 0.55f to "标准 0.55", 0.65f to "严格 0.65")
                             .forEach { (value, label) ->
                                 TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                                     onClick = {
@@ -1669,6 +1769,9 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     }
                 }
                 }
+                }
+                }
+                DraggableMenuEdges(settingsMenu)
                 }
                 }
             }
@@ -2057,6 +2160,162 @@ private fun PermissionRow(
     }
 }
 
+
+/**
+ * 二级菜单卡片拖动状态：拖标题栏或卡片边缘移动，位置持久化记忆，
+ * 边界钳制保证至少 64dp 宽和标题栏留在屏幕内，双击标题回居中。
+ * 内容区不挂拖动手势，滚动和按钮优先，不误触。
+ */
+private class DraggableMenuState(
+    val prefKey: String,
+    initialX: Float,
+    initialY: Float,
+    private val minVisiblePx: Float,
+    private val titlePx: Float
+) {
+    var offsetX by mutableStateOf(initialX)
+    var offsetY by mutableStateOf(initialY)
+    private var parentW = 0
+    private var parentH = 0
+    private var cardW = 0
+    private var cardH = 0
+
+    fun onParentSize(size: androidx.compose.ui.unit.IntSize) {
+        if (size.width == parentW && size.height == parentH) return
+        parentW = size.width
+        parentH = size.height
+        clamp()
+    }
+
+    fun onCardSize(size: androidx.compose.ui.unit.IntSize) {
+        if (size.width == cardW && size.height == cardH) return
+        cardW = size.width
+        cardH = size.height
+        clamp()
+    }
+
+    fun dragBy(dx: Float, dy: Float) {
+        offsetX += dx
+        offsetY += dy
+        clamp()
+    }
+
+    private fun clamp() {
+        if (parentW == 0 || parentH == 0 || cardW == 0 || cardH == 0) return
+        val maxX = ((parentW + cardW) / 2f - minVisiblePx).coerceAtLeast(0f)
+        offsetX = offsetX.coerceIn(-maxX, maxX)
+        // 纵向：卡片顶不越过屏幕顶（标题始终可见），
+        // 往下拖最多让标题栏还留在屏幕内
+        val minY = -(parentH - cardH) / 2f
+        val maxY = (parentH + cardH) / 2f - titlePx
+        offsetY = offsetY.coerceIn(minOf(minY, maxY), maxOf(minY, maxY))
+    }
+
+    fun persist(context: Context) {
+        GalSettings.saveMenuOffset(context, prefKey, offsetX, offsetY)
+    }
+
+    fun recenter(context: Context) {
+        offsetX = 0f
+        offsetY = 0f
+        persist(context)
+    }
+}
+
+@Composable
+private fun rememberDraggableMenu(prefKey: String): DraggableMenuState {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    return remember(prefKey) {
+        val (x, y) = GalSettings.menuOffset(context, prefKey)
+        DraggableMenuState(
+            prefKey, x, y,
+            minVisiblePx = with(density) { 64.dp.toPx() },
+            titlePx = with(density) { 44.dp.toPx() }
+        )
+    }
+}
+
+/** 拖动手势：标题栏和卡片边缘共用；双击回居中（仅标题栏开启）。 */
+private fun Modifier.menuDragHandle(
+    state: DraggableMenuState,
+    context: Context,
+    doubleTapRecenter: Boolean = false
+): Modifier {
+    var modifier = this
+    if (doubleTapRecenter) {
+        modifier = modifier.pointerInput(state) {
+            detectTapGestures(onDoubleTap = { state.recenter(context) })
+        }
+    }
+    return modifier.pointerInput(state) {
+        detectDragGestures(
+            onDragEnd = { state.persist(context) },
+            onDragCancel = { state.persist(context) }
+        ) { change, dragAmount ->
+            change.consume()
+            state.dragBy(dragAmount.x, dragAmount.y)
+        }
+    }
+}
+
+/** 卡片定位：居中 + 记忆偏移，并上报卡片尺寸做边界钳制。 */
+private fun Modifier.menuCardPosition(state: DraggableMenuState): Modifier =
+    this.offset {
+        IntOffset(state.offsetX.roundToInt(), state.offsetY.roundToInt())
+    }.onSizeChanged { state.onCardSize(it) }
+
+/** 二级菜单标题栏：整行可拖，双击回居中；标题移出滚动区不抢滚动。 */
+@Composable
+private fun DraggableMenuTitle(state: DraggableMenuState, title: String) {
+    val context = LocalContext.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .menuDragHandle(state, context, doubleTapRecenter = true)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title, color = Color(0xFF00E5FF), fontSize = 14.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            "≡ 拖动 · 双击回中", color = Color(0xFF9FB3C8), fontSize = 10.sp
+        )
+    }
+}
+
+/** 卡片左右/底边缘拖动条（透明，10dp，只占边框和内边距）。 */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.DraggableMenuEdges(
+    state: DraggableMenuState
+) {
+    val context = LocalContext.current
+    Box(
+        modifier = Modifier
+            .align(Alignment.CenterStart)
+            .width(10.dp)
+            .fillMaxHeight()
+            .menuDragHandle(state, context)
+    )
+    Box(
+        modifier = Modifier
+            .align(Alignment.CenterEnd)
+            .width(10.dp)
+            .fillMaxHeight()
+            .menuDragHandle(state, context)
+    )
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(10.dp)
+            .menuDragHandle(state, context)
+    )
+}
+
 /** Dialog 默认会给背景压一层系统暗幕；这里归零，画面保持全透，
  * 只留透明点击层点外部关闭。 */
 @Composable
@@ -2076,6 +2335,7 @@ private fun PermissionGuideDialog(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val guideMenu = rememberDraggableMenu("permission_guide")
     val guideConfig = LocalConfiguration.current
     val guideLandscape = guideConfig.screenWidthDp > guideConfig.screenHeightDp
     var tick by remember { mutableStateOf(0) }
@@ -2128,7 +2388,8 @@ private fun PermissionGuideDialog(
     ) {
         ClearDialogDim()
         Box(
-            modifier = Modifier.fillMaxSize().background(Color.Transparent),
+            modifier = Modifier.fillMaxSize().background(Color.Transparent)
+                .onSizeChanged { guideMenu.onParentSize(it) },
             contentAlignment = Alignment.Center
         ) {
             AnimatedVisibility(
@@ -2136,6 +2397,7 @@ private fun PermissionGuideDialog(
                 enter = slideInVertically(tween(260)) { it / 4 } + fadeIn(tween(260)),
                 exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(200))
             ) {
+                Box(modifier = Modifier.menuCardPosition(guideMenu)) {
                 CompositionLocalProvider(
                     LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
                     LocalTextStyle provides TextStyle(fontSize = 12.sp)
@@ -2155,13 +2417,15 @@ private fun PermissionGuideDialog(
                             RoundedCornerShape(16.dp)
                         )
                         .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    DraggableMenuTitle(guideMenu, "权限引导")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        "权限引导", color = Color(0xFF00E5FF), fontSize = 14.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
                     Text(
                         "这些权限都在本机用，不上传画面、声音和位置。逐项点「去授予」，都绿了就能完整用了；也可以先跳过，之后在设置里重新打开。",
                         color = Color(0xFF9FB3C8), fontSize = 11.sp
@@ -2269,6 +2533,9 @@ private fun PermissionGuideDialog(
                     }
                 }
                 }
+                }
+                DraggableMenuEdges(guideMenu)
+                }
             }
         }
     }
@@ -2346,7 +2613,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                                 conn.readTimeout = 4000
                                 conn.setRequestProperty(
                                     "User-Agent",
-                                    "LiveGalGame/1.11.0 (Android; personal minimap)"
+                                    "LiveGalGame/1.11.1 (Android; personal minimap)"
                                 )
                                 conn.inputStream.use { it.readBytes() }
                             }.getOrNull()
