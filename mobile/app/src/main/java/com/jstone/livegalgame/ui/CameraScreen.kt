@@ -26,7 +26,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -73,6 +78,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -225,6 +231,7 @@ fun CameraScreen(
     LaunchedEffect(affectionEventId) {
         if (affectionEventId > 0L) {
             affectionLevel = (affectionLevel + affectionEventDelta).coerceIn(0f, 1f)
+            GalState.floatAffection((affectionEventDelta * 100).roundToInt())
         }
     }
 
@@ -442,19 +449,31 @@ fun CameraScreen(
             // 不置 aiLoadingState：等 Agent 期间新句子要能直接刷新队列任务（新 id），
             // 否则会被 pending 吞掉、/pending 一直是旧 id 旧句子（v1.10.4 修）
             aiLoadingState.value = false
-            aiErrorState.value = "等绑定的 Agent 回选项…（确认远程已开、Agent 已绑定）"
+            // 清掉上一批旧选项，右半屏改显示呼吸式等待提示，不干等也不误点旧的
+            aiOptionsState.value = emptyList()
+            GalState.options.value = emptyList()
+            aiErrorState.value = null
             return
         }
         aiLoadingState.value = true
         aiErrorState.value = null
         aiAwaitingReplyState.value = true
+        // 新一轮先清旧选项：等待时右半屏呼吸提示，流式先到的先显示
+        aiOptionsState.value = emptyList()
+        GalState.options.value = emptyList()
         val generation = ++aiGenerationState.value
         coroutineScope.launch {
             try {
                 val options = AiAnalyzer.analyze(
                     config = config,
                     sentences = contextSentences,
-                    affectionPercent = (affectionState.value * 100).roundToInt()
+                    affectionPercent = (affectionState.value * 100).roundToInt(),
+                    onPartialOptions = { partial ->
+                        if (generation == aiGenerationState.value) {
+                            aiOptionsState.value = partial
+                            GalState.options.value = partial
+                        }
+                    }
                 )
                 // 使用者已经开口回答了，这批选项作废，不再弹出
                 if (generation == aiGenerationState.value) {
@@ -1055,8 +1074,8 @@ Token：$token
 先 GET /status 看 analysisMode：
 - "agent"：当前是绑定 Agent 方案，你可以开始长轮询干活。
 - "api"：用户切到了第三方 AI 渠道方案，两个方案严格互斥，这时你不要抢、不要回填选项，停下等待用户切回 Agent 方案再继续。
-status 返回示例：{"listening":true,"overlayActive":true,"partial":"正在识别的半句","lastSentence":"【我】上一句","options":[{"text":"选项","delta":2}],"affectionPercent":55,"remoteStatus":"已连上 Tailscale","analysisMode":"agent","agentWaiting":true,"agentLastSeenMs":1735689600000,"tailscale":{...连接诊断，一般不用看...}}
-字段含义：listening=是否在听；overlayActive=悬浮窗是否开着；partial=还没说完的半句；lastSentence=最近一整句；options=当前画面上显示的选项；affectionPercent=好感度 0~100；agentWaiting=有没有句子在等你回选项。
+status 返回示例：{"listening":true,"overlayActive":true,"partial":"正在识别的半句","lastSentence":"【我】上一句","options":[{"text":"选项","delta":2,"tag":"温柔"}],"affectionPercent":55,"remoteStatus":"已连上 Tailscale","analysisMode":"agent","agentWaiting":true,"agentLastSeenMs":1735689600000,"tailscale":{...连接诊断，一般不用看...}}
+字段含义：listening=是否在听；overlayActive=悬浮窗是否开着；partial=还没说完的半句；lastSentence=最近一整句；options=当前画面上显示的选项（每项含 text/delta/tag，tag 是情感标签）；affectionPercent=好感度 0~100；agentWaiting=有没有句子在等你回选项。
 
 【主循环：长轮询拿句子】
 循环执行：GET /pending?wait=25
@@ -1072,9 +1091,11 @@ wait 是长轮询等待秒数（0~30），建议 25。没句子时请求会挂�
 
 【回填选项】
 想好 3 个回复选项后：POST /options
-请求体示例：{"id":7,"options":[{"text":"累就早点休息，我陪你聊会儿","delta":3},{"text":"今天都忙什么了","delta":1},{"text":"哦","delta":-2}]}
+请求体示例：{"id":7,"options":[{"text":"累就早点休息，我陪你聊会儿","delta":4,"tag":"温柔"},{"text":"累成这样，要我给你捶捶背不","delta":1,"tag":"调皮"},{"text":"我陪你，你先别睡","delta":-1,"tag":"直接"}]}
 - options 固定给 3 个，text 是用户可以照着说出口的回复（口语、简短、贴合上下文，站在用户【我】的立场说）。
-- delta 是好感度增量，整数 -10~10：体贴加分、冷淡敷衍减分；一般在 -5~5，极端情况才用满。用户点选后好感度按 delta 变化（百分点）。
+- 三选项风格必须拉开分工，不要三个都稳妥：一个稳妥温柔（体贴接住对方）、一个幽默调皮（带点玩笑撩拨）、一个直接直球（直白表态不绕弯）。
+- tag 是情感标签，每项都带，从「温柔/幽默/直接/调皮/认真」里选最贴这句的一个；显示在选项前小字。实在拿不准可以省略 tag，界面就不显示，不会报错。
+- delta 是好感度增量，整数 -10~10：体贴加分、冷淡敷衍减分；一般在 -5~5，极端情况才用满。三个选项的 delta 要拉开差距（例如 +4、+1、-2 这种分布），不要都挤在 0 附近。用户点选后好感度按 delta 变化（百分点），并在好感条旁飘字。
 成功返回 200 {"ok":true}，然后立刻回到长轮询等下一批。
 返回 409 {"error":"id 已过期或没有待分析句子..."}：说明用户已经说了新话、这批作废了，不要重试旧 id，直接重新 GET /pending?wait=25 拿最新一批。
 返回 400：请求体不是合法 JSON 或 options 为空，检查格式后重发（id 还没过期的话）。
@@ -1094,7 +1115,7 @@ GET /status：见上，查模式、监听状态、好感度和连接诊断。
 【curl 示例】
 curl -H "Authorization: Bearer $token" "http://$ip:18766/status"
 curl -H "Authorization: Bearer $token" "http://$ip:18766/pending?wait=25"
-curl -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"id":7,"options":[{"text":"选项一","delta":2},{"text":"选项二","delta":0},{"text":"选项三","delta":-2}]}' "http://$ip:18766/options"
+curl -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"id":7,"options":[{"text":"选项一","delta":4,"tag":"温柔"},{"text":"选项二","delta":1,"tag":"幽默"},{"text":"选项三","delta":-2,"tag":"直接"}]}' "http://$ip:18766/options"
 
 【一句话总结流程】
 GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 { GET /pending?wait=25 → pending=true 就按 sentences 想 3 个选项 → POST /options 带 id 回填 → 409 就丢弃重拉 }。
@@ -1798,6 +1819,12 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
         flashAlpha = flashAlpha,
         aiOptions = aiOptionsState.value,
         aiLoading = aiLoadingState.value,
+        aiWaiting = aiLoadingState.value || GalState.agentWaiting.value,
+        aiWaitingText = if (GalState.agentWaiting.value) {
+            "等 Agent 回选项…"
+        } else {
+            "正在想回复…"
+        },
         aiError = aiErrorState.value,
         onAiAnalyze = {
             analyzeAi(manual = true, extraSentence = currentPartialText)
@@ -1823,6 +1850,8 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
         onAiOptionSelected = { option ->
             affectionState.value =
                 (affectionState.value + option.delta / 100f).coerceIn(0f, 1f)
+            // 点选的 delta 在好感条旁飘 +N/-N
+            GalState.floatAffection(option.delta)
             // 点选只是记好感度，不打断监听：下一句一说完立刻更新新选项
             recognizedSentences.add("▶ " + option.text)
             aiOptionsState.value = emptyList()
@@ -1853,6 +1882,8 @@ private fun CameraScreenContent(
     flashAlpha: Float = 0f,
     aiOptions: List<AiOption> = emptyList(),
     aiLoading: Boolean = false,
+    aiWaiting: Boolean = false,
+    aiWaitingText: String = "正在想回复…",
     aiError: String? = null,
     onAiAnalyze: () -> Unit = {},
     onAiSettings: () -> Unit = {},
@@ -1950,12 +1981,63 @@ private fun CameraScreenContent(
                 .zIndex(3f),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            AffectionBar(
-                affectionLevel = affectionLevel,
-                modifier = Modifier.zIndex(0f),
-                barHeight = affectionBarHeight,
-                barWidth = affectionBarWidth
-            )
+            Box(contentAlignment = Alignment.TopCenter) {
+                AffectionBar(
+                    affectionLevel = affectionLevel,
+                    modifier = Modifier.zIndex(0f),
+                    barHeight = affectionBarHeight,
+                    barWidth = affectionBarWidth
+                )
+                // 好感度飘字：常驻只留细条，变化时 +N/-N 在条旁上浮淡出
+                var floatEvent by remember {
+                    mutableStateOf<Pair<Long, Int>?>(null)
+                }
+                var lastFloatId by remember {
+                    mutableStateOf(
+                        GalState.affectionFloatEvent.value?.first ?: 0L
+                    )
+                }
+                LaunchedEffect(GalState.affectionFloatEvent.value) {
+                    val event = GalState.affectionFloatEvent.value
+                    if (event != null && event.first != lastFloatId) {
+                        lastFloatId = event.first
+                        floatEvent = event
+                        delay(1500)
+                        if (floatEvent?.first == event.first) {
+                            floatEvent = null
+                        }
+                    }
+                }
+                floatEvent?.let { event ->
+                    key(event.first) {
+                        val progress = remember { Animatable(0f) }
+                        LaunchedEffect(Unit) {
+                            progress.animateTo(1f, tween(1400))
+                        }
+                        val p = progress.value
+                        Text(
+                            text = (if (event.second >= 0) "+" else "") +
+                                event.second,
+                            color = if (event.second >= 0) {
+                                Color(0xFFFF2E88)
+                            } else {
+                                Color(0xFF00E5FF)
+                            },
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            style = TextStyle(
+                                shadow = Shadow(Color.Black, Offset(2f, 2f), 6f)
+                            ),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .offset(x = 26.dp, y = (10f - 40f * p).dp)
+                                .graphicsLayer { alpha = 1f - p * p }
+                                .zIndex(5f)
+                        )
+                    }
+                }
+            }
         }
 
         // 章节：只留纯文字（绿牌贴图已删），阴影保可读
@@ -2104,14 +2186,15 @@ private fun CameraScreenContent(
         // 文字背景透明、无底框，只靠阴影保可读；出现淡入右滑、消失淡出
         var shownOptions by remember { mutableStateOf<List<AiOption>>(emptyList()) }
         var shownError by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(aiOptions, aiError) {
-            if (aiOptions.isNotEmpty() || aiError != null) {
+        LaunchedEffect(aiOptions, aiError, aiWaiting) {
+            // 等待新一轮时清掉旧选项只留呼吸提示；点选后保留旧的播完淡出
+            if (aiOptions.isNotEmpty() || aiError != null || aiWaiting) {
                 shownOptions = aiOptions
                 shownError = aiError
             }
         }
         AnimatedVisibility(
-            visible = aiOptions.isNotEmpty() || aiError != null,
+            visible = aiOptions.isNotEmpty() || aiError != null || aiWaiting,
             enter = fadeIn(tween(240)) + slideInHorizontally(tween(240)) { it / 4 },
             exit = fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 4 },
             modifier = Modifier
@@ -2147,42 +2230,108 @@ private fun CameraScreenContent(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                     )
                 }
-                shownOptions.forEach { option ->
-                    val interaction = remember { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
-                    val scale by animateFloatAsState(
-                        targetValue = if (pressed) 0.96f else 1f,
-                        animationSpec = tween(120), label = "optionPress"
-                    )
-                    TextButton(
-                        onClick = { onAiOptionSelected(option) },
-                        interactionSource = interaction,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer { scaleX = scale; scaleY = scale }
-                    ) {
-                        Text(
-                            text = "▸ " + option.text + "  ",
-                            color = Color.White,
-                            fontSize = optionFontSize,
-                            lineHeight = (optionFontSize.value * 1.25f).sp,
-                            textAlign = TextAlign.Start,
-                            style = TextStyle(
-                                shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
-                            ),
-                            modifier = Modifier.weight(1f, fill = false)
+                // 逐条错峰淡入：Agent 整批到达时一条条出现，
+                // 流式先到的一条也淡入，后到的不影响已显示的
+                shownOptions.forEachIndexed { index, option ->
+                    key(option.text, option.delta, option.tag) {
+                        var appeared by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) {
+                            delay(index * 150L)
+                            appeared = true
+                        }
+                        val itemAlpha by animateFloatAsState(
+                            targetValue = if (appeared) 1f else 0f,
+                            animationSpec = tween(320), label = "optionIn"
                         )
-                        Text(
-                            text = "(" + (if (option.delta >= 0) "+" else "") +
-                                option.delta + ")",
-                            color = Color(0xFFFF2E88),
-                            fontSize = 15.sp,
-                            fontFamily = FontFamily.Monospace,
-                            style = TextStyle(
-                                shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                        val itemShift by animateFloatAsState(
+                            targetValue = if (appeared) 0f else 28f,
+                            animationSpec = tween(320), label = "optionShift"
+                        )
+                        val interaction = remember { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+                        val scale by animateFloatAsState(
+                            targetValue = if (pressed) 0.96f else 1f,
+                            animationSpec = tween(120), label = "optionPress"
+                        )
+                        TextButton(
+                            onClick = { onAiOptionSelected(option) },
+                            interactionSource = interaction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = itemAlpha
+                                    translationX = itemShift
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                        ) {
+                            // 情感标签：选项前小字、按标签不同色；无 tag 不显示
+                            if (option.tag.isNotBlank()) {
+                                Text(
+                                    text = "【" + option.tag + "】",
+                                    color = optionTagColor(option.tag),
+                                    fontSize = 12.sp,
+                                    style = TextStyle(
+                                        shadow = Shadow(
+                                            Color.Black, Offset(2f, 2f), 6f
+                                        )
+                                    ),
+                                    modifier = Modifier.padding(end = 2.dp)
+                                )
+                            }
+                            Text(
+                                text = "▸ " + option.text + "  ",
+                                color = Color.White,
+                                fontSize = optionFontSize,
+                                lineHeight = (optionFontSize.value * 1.25f).sp,
+                                textAlign = TextAlign.Start,
+                                style = TextStyle(
+                                    shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                                ),
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-                        )
+                            Text(
+                                text = "(" + (if (option.delta >= 0) "+" else "") +
+                                    option.delta + ")",
+                                color = Color(0xFFFF2E88),
+                                fontSize = 15.sp,
+                                fontFamily = FontFamily.Monospace,
+                                style = TextStyle(
+                                    shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                                )
+                            )
+                        }
                     }
+                }
+                // 呼吸式等待提示：没选项时占右半屏，已有流式选项时在下方小字
+                if (aiWaiting) {
+                    val breathing = rememberInfiniteTransition(
+                        label = "waitingBreath"
+                    )
+                    val breathAlpha by breathing.animateFloat(
+                        initialValue = 0.35f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(900),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "waitingAlpha"
+                    )
+                    Text(
+                        text = if (shownOptions.isEmpty()) {
+                            "▸ " + aiWaitingText
+                        } else {
+                            "▸ 还在想…"
+                        },
+                        color = Color(0xFF00E5FF),
+                        fontSize = if (shownOptions.isEmpty()) 16.sp else 13.sp,
+                        style = TextStyle(
+                            shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                        ),
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .graphicsLayer { alpha = breathAlpha }
+                    )
                 }
             }
         }
@@ -2688,7 +2837,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                                 conn.readTimeout = 4000
                                 conn.setRequestProperty(
                                     "User-Agent",
-                                    "LiveGalGame/1.11.2 (Android; personal minimap)"
+                                    "LiveGalGame/1.11.3 (Android; personal minimap)"
                                 )
                                 conn.inputStream.use { it.readBytes() }
                             }.getOrNull()
@@ -3206,6 +3355,16 @@ private fun CyberTextButton(
             style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))
         )
     }
+}
+
+/** 选项情感标签配色：认不出的标签用灰蓝，不报错。 */
+private fun optionTagColor(tag: String): Color = when {
+    tag.contains("温柔") -> Color(0xFFFF8FAB)
+    tag.contains("幽默") -> Color(0xFFFFC857)
+    tag.contains("调皮") -> Color(0xFFC792EA)
+    tag.contains("直接") -> Color(0xFF00E5FF)
+    tag.contains("认真") -> Color(0xFF7BC47F)
+    else -> Color(0xFF9FB3C8)
 }
 
 @Composable
