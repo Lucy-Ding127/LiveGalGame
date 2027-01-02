@@ -55,7 +55,9 @@ data class EspConfig(
     /** 用户自己身高（厘米），算相对高度差用。 */
     val userHeightCm: Float = 170f,
     /** 俯仰角校准偏移（度），水平举手机时一键校准写入。 */
-    val pitchOffsetDeg: Float = 0f
+    val pitchOffsetDeg: Float = 0f,
+    /** 左上角小地图/指南针/位置区开关。 */
+    val mapEnabled: Boolean = true
 )
 
 data class EspPerson(
