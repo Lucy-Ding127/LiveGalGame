@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.mutableStateListOf
 import android.util.Log
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -104,6 +105,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 // ...existing imports
 import com.jstone.livegalgame.Utils.cropBitmapToAspectRatio
 import com.jstone.livegalgame.Utils.takePhoto
@@ -119,6 +121,8 @@ import com.jstone.livegalgame.ai.AsrEngine
 import com.jstone.livegalgame.ai.GalSettings
 import com.jstone.livegalgame.ai.GalState
 import com.jstone.livegalgame.ai.SpeechExtras
+import com.jstone.livegalgame.ai.PersonAnalyzer
+import com.jstone.livegalgame.ai.SensorFusion
 import com.jstone.livegalgame.overlay.OverlayService
 import com.jstone.livegalgame.remote.RemoteServer
 import com.jstone.livegalgame.remote.RemoteService
@@ -528,6 +532,15 @@ fun CameraScreen(
         }
     }
 
+    // 人物检测框设置载入 + 传感器融合（俯仰角/航向，身高距离几何解算用）
+    LaunchedEffect(Unit) {
+        GalState.espConfig.value = GalSettings.espConfig(context)
+        SensorFusion.start(context)
+    }
+    DisposableEffect(Unit) {
+        onDispose { SensorFusion.stop() }
+    }
+
     // 启动只起保存方案对应的一个：Agent 方案才起远程，API 方案绝不起 tsbridge
     LaunchedEffect(Unit) {
         if (GalSettings.analysisMode(context) == "agent" &&
@@ -569,11 +582,37 @@ fun CameraScreen(
                 .build()
                 .also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+            // 人物检测分析流：640x480 + 只留最新帧，分析器内再节流到约 5fps
+            val analysis = ImageAnalysis.Builder()
+                .setResolutionSelector(ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            android.util.Size(640, 480),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    ).build())
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also {
+                    it.setAnalyzer(
+                        java.util.concurrent.Executors.newSingleThreadExecutor(),
+                        PersonAnalyzer(context)
+                    )
+                }
             try {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, imageCapture)
+                cameraProvider.bindToLifecycle(
+                    lifecycleOwner, cameraSelector, preview, imageCapture, analysis
+                )
             } catch (exc: Exception) {
-                Log.e("CameraScreen", "Use case binding failed", exc)
+                // 分析流绑不上就退回预览+拍照，检测框没有也不影响主功能
+                Log.e("CameraScreen", "bind with analysis failed, fallback", exc)
+                runCatching {
+                    cameraProvider.unbindAll()
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner, cameraSelector, preview, imageCapture
+                    )
+                }
             }
         }, ContextCompat.getMainExecutor(context))
 
@@ -755,6 +794,15 @@ fun CameraScreen(
         }
         var lastSimilarity by remember {
             mutableStateOf(GalSettings.lastSimilarity(context))
+        }
+        var espConfig by remember { mutableStateOf(GalSettings.espConfig(context)) }
+        var espName by remember { mutableStateOf(espConfig.profileName) }
+        var espRelation by remember { mutableStateOf(espConfig.profileRelation) }
+        var espNote by remember { mutableStateOf(espConfig.profileNote) }
+        var espCustomFields by remember { mutableStateOf(espConfig.customFields) }
+        fun updateEsp(newConfig: com.jstone.livegalgame.ai.EspConfig) {
+            espConfig = newConfig
+            GalSettings.saveEspConfig(context, newConfig)
         }
         var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
         var fetchError by remember { mutableStateOf<String?>(null) }
@@ -1422,6 +1470,91 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             lastSimilarity = GalSettings.lastSimilarity(context)
                         }) { Text("刷新", color = Color(0xFF8AB4F8)) }
                     }
+                    Text("人物检测框（本地检测，不上传画面）", color = Color(0xFF00E5FF), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                    Text(
+                        "角标框锁人、骨骼线、头顶名字/距离/年龄/身高（估算）。" +
+                            "身高距离用陀螺仪+加速度计俯仰角和手机离地高三角解算，" +
+                            "脚看不见时退化估算并标可信度。档案显示在画面里最大的人身上" +
+                            "（不做身份识别）。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = espConfig.enabled,
+                            onCheckedChange = { updateEsp(espConfig.copy(enabled = it)) }
+                        )
+                        Text("开启人物检测框", color = Color.White)
+                        Checkbox(
+                            checked = espConfig.skeleton,
+                            onCheckedChange = { updateEsp(espConfig.copy(skeleton = it)) }
+                        )
+                        Text("骨骼线", color = Color.White)
+                    }
+                    Text(
+                        "线宽 " + String.format("%.1f", espConfig.lineWidth) +
+                            " · 字号 " + espConfig.fontSize.toInt(),
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    Slider(
+                        value = espConfig.lineWidth,
+                        onValueChange = { updateEsp(espConfig.copy(lineWidth = it)) },
+                        valueRange = 1f..5f, steps = 7
+                    )
+                    Slider(
+                        value = espConfig.fontSize,
+                        onValueChange = { updateEsp(espConfig.copy(fontSize = it)) },
+                        valueRange = 10f..20f, steps = 9
+                    )
+                    Text(
+                        "手机离地高 " + String.format("%.2f", espConfig.phoneHeightM) +
+                            " 米 · 自己身高 " + espConfig.userHeightCm.toInt() + " 厘米",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    Slider(
+                        value = espConfig.phoneHeightM,
+                        onValueChange = { updateEsp(espConfig.copy(phoneHeightM = it)) },
+                        valueRange = 0.8f..2.0f, steps = 23
+                    )
+                    Slider(
+                        value = espConfig.userHeightCm,
+                        onValueChange = { updateEsp(espConfig.copy(userHeightCm = it)) },
+                        valueRange = 140f..200f, steps = 59
+                    )
+                    TextButton(onClick = {
+                        // 水平举手机对准前方时点：把当前俯仰读数归零校准
+                        updateEsp(
+                            espConfig.copy(
+                                pitchOffsetDeg = -SensorFusion.cameraElevationDeg
+                            )
+                        )
+                        android.widget.Toast.makeText(
+                            context, "俯仰角已校准（当前姿态记为水平）",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }) {
+                        Text("一键校准俯仰角（水平举手机时点）", color = Color(0xFF00E5FF))
+                    }
+                    OutlinedTextField(
+                        value = espName, onValueChange = { espName = it },
+                        label = { Text("档案名字") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = espRelation, onValueChange = { espRelation = it },
+                        label = { Text("关系") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = espNote, onValueChange = { espNote = it },
+                        label = { Text("备注") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = espCustomFields,
+                        onValueChange = { espCustomFields = it },
+                        label = { Text("自定义字段（一行一个，如：生日：10月6日）") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
@@ -1430,6 +1563,15 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             Text("取消", color = Color.White)
                         }
                         TextButton(onClick = {
+                            GalSettings.saveEspConfig(
+                                context,
+                                espConfig.copy(
+                                    profileName = espName,
+                                    profileRelation = espRelation,
+                                    profileNote = espNote,
+                                    customFields = espCustomFields
+                                )
+                            )
                             AiSettings.save(context, currentConfig())
                             GalSettings.save(
                                 context, hotwords, punctuation,
@@ -1575,6 +1717,9 @@ private fun CameraScreenContent(
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. 摄像头预览或占位图一直在最底层
         previewView()
+
+        // 人物检测框层（角标框/骨骼线/名字距离/侧边好感度条）
+        EspOverlay(affectionLevel = affectionLevel)
 
         Column(
             modifier = Modifier
@@ -1899,6 +2044,139 @@ private fun CameraScreenContent(
                     .background(Color.White.copy(alpha = flashAlpha))
                     .zIndex(10f)
             )
+        }
+    }
+}
+
+/** 人物检测框绘制：角标框锁人、骨骼线、头顶信息、侧边好感度条。 */
+@Composable
+private fun EspOverlay(affectionLevel: Float) {
+    val persons = GalState.espPersons.value
+    val config = GalState.espConfig.value
+    val imageAspect = GalState.espImageAspect.value
+    if (!config.enabled || persons.isEmpty()) return
+    val density = LocalDensity.current
+    val fontPx = with(density) { config.fontSize.sp.toPx() }
+    val colors = listOf(
+        Color(0xFF00E5FF), Color(0xFFFF2E88),
+        Color(0xFFFFC857), Color(0xFF7BC47F)
+    )
+    Canvas(modifier = Modifier.fillMaxSize().zIndex(2.5f)) {
+        val viewAspect = size.width / size.height
+        // PreviewView FILL_CENTER 裁切映射：归一化坐标 -> 屏幕像素
+        fun mapX(x: Float): Float {
+            val nx = if (viewAspect < imageAspect) {
+                0.5f + (x - 0.5f) * (imageAspect / viewAspect)
+            } else x
+            return nx * size.width
+        }
+        fun mapY(y: Float): Float {
+            val ny = if (viewAspect > imageAspect) {
+                0.5f + (y - 0.5f) * (viewAspect / imageAspect)
+            } else y
+            return ny * size.height
+        }
+        persons.forEach { person ->
+            val color = colors[person.colorIndex % colors.size]
+            val left = mapX(person.left)
+            val right = mapX(person.right)
+            val top = mapY(person.top)
+            val bottom = mapY(person.bottom)
+            val corner = minOf(right - left, bottom - top) * 0.18f
+            val stroke = config.lineWidth * density.density
+            // 四角角标框（ESP 式，不画整圈矩形）
+            listOf(
+                Offset(left, top) to listOf(1f to 0f, 0f to 1f),
+                Offset(right, top) to listOf(-1f to 0f, 0f to 1f),
+                Offset(left, bottom) to listOf(1f to 0f, 0f to -1f),
+                Offset(right, bottom) to listOf(-1f to 0f, 0f to -1f)
+            ).forEach { (origin, dirs) ->
+                dirs.forEach { (dx, dy) ->
+                    drawLine(
+                        color, origin,
+                        Offset(origin.x + dx * corner, origin.y + dy * corner),
+                        strokeWidth = stroke
+                    )
+                }
+            }
+            // 骨骼线
+            if (config.skeleton && person.landmarks.isNotEmpty()) {
+                val byType = person.landmarks.associateBy { it.first }
+                com.jstone.livegalgame.ai.PersonAnalyzer.SKELETON_PAIRS
+                    .forEach { (a, b) ->
+                        val pa = byType[a]
+                        val pb = byType[b]
+                        if (pa != null && pb != null) {
+                            drawLine(
+                                color.copy(alpha = 0.85f),
+                                Offset(mapX(pa.second), mapY(pa.third)),
+                                Offset(mapX(pb.second), mapY(pb.third)),
+                                strokeWidth = stroke * 0.8f
+                            )
+                        }
+                    }
+                person.landmarks.forEach { (_, x, y) ->
+                    drawCircle(color, stroke * 1.1f, Offset(mapX(x), mapY(y)))
+                }
+            }
+            // 侧边好感度条（主人物）
+            if (person.isPrimary) {
+                val barX = right + 8f * density.density
+                val barW = 5f * density.density
+                drawRect(
+                    Color(0xFF1A2433).copy(alpha = 0.6f),
+                    Offset(barX, top), Size(barW, bottom - top)
+                )
+                val fillH = (bottom - top) * affectionLevel.coerceIn(0f, 1f)
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFFF2E88), Color(0xFF00E5FF))
+                    ),
+                    Offset(barX, bottom - fillH), Size(barW, fillH)
+                )
+            }
+            // 头顶信息文字（透明背景，阴影保可读）
+            val lines = buildList {
+                add(
+                    person.name + (person.distanceM?.let {
+                        "  " + String.format("%.1fm", it)
+                    } ?: "")
+                )
+                val detail = listOfNotNull(
+                    person.ageYears?.let { "约${it}岁(估算)" },
+                    person.heightCm?.let { "身高约${it.toInt()}cm(估算)" },
+                    person.heightDiffCm?.let {
+                        (if (it >= 0) "比你高" else "比你矮") +
+                            "${kotlin.math.abs(it).toInt()}cm"
+                    },
+                    person.bearingDeg?.let { "方位${it.toInt()}°" },
+                    "可信度${person.confidence}"
+                ).joinToString(" · ")
+                add(detail)
+                addAll(person.fields)
+            }
+            val paint = android.graphics.Paint().apply {
+                isAntiAlias = true
+                textSize = fontPx
+                typeface = android.graphics.Typeface.MONOSPACE
+                setShadowLayer(6f, 2f, 2f, android.graphics.Color.BLACK)
+            }
+            lines.forEachIndexed { i, line ->
+                paint.color = if (i == 0) {
+                    android.graphics.Color.rgb(
+                        (color.red * 255).toInt(),
+                        (color.green * 255).toInt(),
+                        (color.blue * 255).toInt()
+                    )
+                } else android.graphics.Color.WHITE
+                val textW = paint.measureText(line)
+                val x = ((left + right) / 2 - textW / 2)
+                    .coerceIn(4f, maxOf(4f, size.width - textW - 4f))
+                val y = top - (lines.size - i) * fontPx * 1.25f
+                drawContext.canvas.nativeCanvas.drawText(
+                    line, x, maxOf(y, fontPx), paint
+                )
+            }
         }
     }
 }
