@@ -16,6 +16,19 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,6 +88,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +103,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 // ...existing imports
 import com.jstone.livegalgame.Utils.cropBitmapToAspectRatio
 import com.jstone.livegalgame.Utils.takePhoto
@@ -750,9 +766,20 @@ fun CameraScreen(
             autoAnalyze, saved.asrModel
         )
 
-        // 全屏可滚动设置页：横屏下小弹窗会把字段挤出屏幕，根本没法填
+        // 紧凑卡片式二级菜单：居中、约占屏高 78%、可滚动、点外部关闭，
+        // 不再全屏糊满；深色干净底，霓虹只用在细描边和文字点缀
+        var settingsVisible by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { settingsVisible = true }
+        fun closeSettings() {
+            if (!settingsVisible) return
+            settingsVisible = false
+            dialogScope.launch {
+                delay(210)
+                showAiSettings = false
+            }
+        }
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { showAiSettings = false },
+            onDismissRequest = { closeSettings() },
             properties = androidx.compose.ui.window.DialogProperties(
                 usePlatformDefaultWidth = false
             )
@@ -760,16 +787,42 @@ fun CameraScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xF2141A22))
-                    .padding(horizontal = 32.dp, vertical = 16.dp)
+                    .background(Color(0x99000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { closeSettings() },
+                contentAlignment = Alignment.Center
             ) {
+                AnimatedVisibility(
+                    visible = settingsVisible,
+                    enter = slideInVertically(tween(260)) { it / 4 } + fadeIn(tween(260)),
+                    exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(200))
+                ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 760.dp)
+                        .fillMaxHeight(0.78f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xF20B111A))
+                        .border(
+                            1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color.White, fontSize = 22.sp)
+                    Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color(0xFF00E5FF), fontSize = 20.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "分析方案（二选一，切换立即生效）当前生效：" +
                             if (analysisMode == "agent") "绑定 Agent" else "第三方 AI 渠道",
@@ -822,19 +875,71 @@ fun CameraScreen(
                         )
                         TextButton(onClick = {
                             val ip = GalState.remoteIp.value ?: "<手机的 Tailscale 地址>"
-                            // 复制内容带完整 Token 明文，整段粘给 Agent 就能直接用；
+                            // 复制内容带完整 Token 明文和全部接口说明，
+                            // 整段粘给任何 Agent 就能照着直接接入；
                             // 设置页界面上仍只掩码显示
                             val token = GalSettings.remoteToken(context)
-                            val guide = "LiveGalGame Agent 绑定接入说明\n" +
-                                "地址：http://$ip:18766\n" +
-                                "Token：$token\n" +
-                                "每个请求头带 Authorization: Bearer $token\n" +
-                                "循环长轮询 GET /pending?wait=25 拿待分析句子" +
-                                "（含 id、sentences、affectionPercent）；" +
-                                "给出 3 个回复选项后 POST /options 回填 " +
-                                "{\"id\":<id>,\"options\":[{\"text\":\"选项\"," +
-                                "\"delta\":好感度增量-10到10}]}。\n" +
-                                "GET /status 看状态，GET /history 看对话记录。"
+                            val guide = """
+LiveGalGame Agent 绑定接入说明（照着做即可，不用再问用户）
+
+【这是什么】
+手机应用 LiveGalGame 在听现场对话并实时转成文字句子。你（Agent）通过手机内置 Tailscale 暴露的 HTTP 接口长轮询拿待分析句子，根据对话给出 3 个回复选项回填，选项会显示在手机画面上供用户点选。不要填任何 API Key。
+
+【地址与鉴权】
+基础地址：http://$ip:18766
+Token：$token
+每个请求都必须带请求头：Authorization: Bearer $token
+（也可用查询参数 ?token=$token 代替请求头，但优先用请求头。）
+请求/返回都是 JSON，编码 UTF-8。POST 时带 Content-Type: application/json。
+
+【先确认模式（重要）】
+先 GET /status 看 analysisMode：
+- "agent"：当前是绑定 Agent 方案，你可以开始长轮询干活。
+- "api"：用户切到了第三方 AI 渠道方案，两个方案严格互斥，这时你不要抢、不要回填选项，停下等待用户切回 Agent 方案再继续。
+status 返回示例：{"listening":true,"overlayActive":true,"partial":"正在识别的半句","lastSentence":"【我】上一句","options":[{"text":"选项","delta":2}],"affectionPercent":55,"remoteStatus":"已连上 Tailscale","analysisMode":"agent","agentWaiting":true,"agentLastSeenMs":1735689600000,"tailscale":{...连接诊断，一般不用看...}}
+字段含义：listening=是否在听；overlayActive=悬浮窗是否开着；partial=还没说完的半句；lastSentence=最近一整句；options=当前画面上显示的选项；affectionPercent=好感度 0~100；agentWaiting=有没有句子在等你回选项。
+
+【主循环：长轮询拿句子】
+循环执行：GET /pending?wait=25
+wait 是长轮询等待秒数（0~30），建议 25。没句子时请求会挂住等，有句子立刻返回；等满还没句子返回 {"pending":false}，这不是错误，马上再发下一次，不要退出、不要报错给用户。
+有句子时返回示例：{"pending":true,"id":7,"sentences":["【对方】今天过得怎么样","【我】还行，就是有点累"],"affectionPercent":55,"createdAtMs":1735689600000,"instruction":"..."}
+- id：这批句子的编号，回填时必须原样带回；只保留最新一批，旧 id 会过期。
+- sentences：最近几句对话（按时间顺序），据此理解上下文。
+- affectionPercent：当前好感度 0~100，越高关系越亲近，给选项时语气可随之调整。
+
+【句子标签与错字】
+句首【我】=用户本人在说话；【对方】=对话的另一方在说话；没标签=没录声纹或没判断出来，按上下文推断谁说的。
+语音识别可能有错字、同音字、标点不准，按语义理解，不要纠结字面，更不要在选项里指出错字。
+
+【回填选项】
+想好 3 个回复选项后：POST /options
+请求体示例：{"id":7,"options":[{"text":"累就早点休息，我陪你聊会儿","delta":3},{"text":"今天都忙什么了","delta":1},{"text":"哦","delta":-2}]}
+- options 固定给 3 个，text 是用户可以照着说出口的回复（口语、简短、贴合上下文，站在用户【我】的立场说）。
+- delta 是好感度增量，整数 -10~10：体贴加分、冷淡敷衍减分；一般在 -5~5，极端情况才用满。用户点选后好感度按 delta 变化（百分点）。
+成功返回 200 {"ok":true}，然后立刻回到长轮询等下一批。
+返回 409 {"error":"id 已过期或没有待分析句子..."}：说明用户已经说了新话、这批作废了，不要重试旧 id，直接重新 GET /pending?wait=25 拿最新一批。
+返回 400：请求体不是合法 JSON 或 options 为空，检查格式后重发（id 还没过期的话）。
+
+【其他接口】
+GET /history：返回 {"sentences":[...]}，本轮全部已识别句子。刚接入或断线重连时先拉一次补上下文。
+POST /listen/start：远程开始监听，返回 {"ok":true,"listening":true}。若返回 409，说明手机悬浮窗还没开（安卓不允许后台直接开麦），提示用户先在应用里打开悬浮窗模式，你不要反复重试。
+POST /listen/stop：远程停止监听，返回 {"ok":true,"listening":false}。
+GET /status：见上，查模式、监听状态、好感度和连接诊断。
+
+【错误处理】
+401 {"error":"token 不对"}：Token 错了或用户重置过 Token。停下，告诉用户重新点「复制 Agent 接入说明」发你新版，不要猜 Token。
+404：接口路径写错，核对上面的路径（注意 /pending、/options、/history、/status、/listen/start、/listen/stop）。
+连接超时/连不上：手机可能离线、锁屏久了或 Tailscale 断了。隔几秒重试几次；长时间连不上就停下并告诉用户检查手机应用和网络，不要无限快速重试刷屏。
+空闲时（pending 一直 false）就保持长轮询安静等待，这是正常状态，不要给用户发消息汇报"没句子"。
+
+【curl 示例】
+curl -H "Authorization: Bearer $token" "http://$ip:18766/status"
+curl -H "Authorization: Bearer $token" "http://$ip:18766/pending?wait=25"
+curl -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d '{"id":7,"options":[{"text":"选项一","delta":2},{"text":"选项二","delta":0},{"text":"选项三","delta":-2}]}' "http://$ip:18766/options"
+
+【一句话总结流程】
+GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 { GET /pending?wait=25 → pending=true 就按 sentences 想 3 个选项 → POST /options 带 id 回填 → 409 就丢弃重拉 }。
+""".trimIndent()
                             clipboard.setText(
                                 androidx.compose.ui.text.AnnotatedString(guide)
                             )
@@ -843,7 +948,7 @@ fun CameraScreen(
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
                         }) {
-                            Text("复制 Agent 接入说明（含 Token）", color = Color(0xFF8AB4F8))
+                            Text("复制 Agent 接入说明（含 Token）", color = Color(0xFF00E5FF))
                         }
                     }
                     if (analysisMode == "agent") {
@@ -1321,7 +1426,7 @@ fun CameraScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(onClick = { showAiSettings = false }) {
+                        TextButton(onClick = { closeSettings() }) {
                             Text("取消", color = Color.White)
                         }
                         TextButton(onClick = {
@@ -1336,11 +1441,16 @@ fun CameraScreen(
                             } else {
                                 RemoteService.stop(context)
                             }
-                            showAiSettings = false
+                            closeSettings()
                         }) {
-                            Text("保存", color = Color(0xFF8AB4F8), fontSize = 17.sp)
+                            Text(
+                                "保存", color = Color(0xFF00E5FF), fontSize = 17.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
                         }
                     }
+                }
+                }
                 }
             }
         }
@@ -1507,8 +1617,12 @@ private fun CameraScreenContent(
                 Box(
                     modifier = baseModifier
                         .background(
-                            color = Color(0xAA0F3D35),
+                            color = Color(0x990B111A),
                             shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
+                        )
+                        .border(
+                            1.dp, Color(0xFF00E5FF).copy(alpha = 0.5f),
+                            RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
                         )
                 )
             }
@@ -1521,8 +1635,9 @@ private fun CameraScreenContent(
             ) {
                 Text(
                     text = chapterTitle,
-                    color = Color.White,
+                    color = Color(0xFF00E5FF),
                     fontSize = 18.sp,
+                    fontFamily = FontFamily.Monospace,
                     maxLines = 1
                 )
             }
@@ -1536,7 +1651,7 @@ private fun CameraScreenContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White)
+                        CircularProgressIndicator(color = Color(0xFF00E5FF))
                         Text("正在准备监听...", modifier = Modifier.padding(top = 8.dp), color = Color.White)
                     }
                 }
@@ -1642,6 +1757,8 @@ private fun CameraScreenContent(
                     // 进度条位于上层，宽度小一些以露出背景作为描边
                     LinearProgressIndicator(
                         progress = progress,
+                        color = Color(0xFF00E5FF),
+                        trackColor = Color(0xFF1A2433),
                         modifier = Modifier
                             .width(progressWidth)
                             .height(6.dp)
@@ -1649,19 +1766,25 @@ private fun CameraScreenContent(
                 }
             }
 
-            // 字幕层
-            if (captionToShow.isNotEmpty()) {
+            // 字幕层：背景透明、只靠文字阴影保可读，出现/消失淡入上移；
+            // partial 高频更新时文字直接刷新，不做逐字动画免得拖慢字幕
+            AnimatedVisibility(
+                visible = captionToShow.isNotEmpty(),
+                enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 3 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 3 },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 100.dp, bottom = 70.dp, end = 24.dp)
+            ) {
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 100.dp, bottom = 70.dp, end = 24.dp)
                         .onGloballyPositioned { coordinates ->
                             if (captionTopPx == null) {
                                 captionTopPx = coordinates.positionInRoot().y
                             }
                         }
                 ) {
-                    val shadow = Shadow(color = Color.Black, offset = Offset(4f, 4f), blurRadius = 8f)
+                    val shadow = Shadow(color = Color.Black, offset = Offset(3f, 3f), blurRadius = 10f)
                     Text(
                         text = captionToShow,
                         color = Color.White,
@@ -1683,63 +1806,86 @@ private fun CameraScreenContent(
                     val btnHeight = 16.dp
                     // 只留真能用的键：原项目的 LOAD/Q.LOAD 和三个图标假按钮已删，
                     // SAVE/Q.SAVE 本质都是截图，合并成一个「截图」
-                    TextButton(onClick = { onSaveSnapshot("save") }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "截图", fontSize = 12.sp, color = Color.White)
-                    }
-                    TextButton(onClick = onAiAnalyze, enabled = !aiLoading, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = if (aiLoading) "AI分析中" else "AI分析", fontSize = 12.sp, color = Color(0xFFFFC857))
-                    }
-                    TextButton(onClick = onAiSettings, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "AI设置", fontSize = 12.sp, color = Color.White)
-                    }
-                    TextButton(onClick = onOverlay, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "悬浮窗", fontSize = 12.sp, color = Color(0xFFFFC857))
-                    }
-                    TextButton(onClick = { onAdjustInterval() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(text = "CG间隔", fontSize = 12.sp, color = Color.White)
-                    }
-                    TextButton(onClick = { onTogglePreviewMode() }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp), modifier = Modifier.height(btnHeight)) {
-                        Text(
-                            text = if (isRealtimePreview) "实时画面" else "定时CG",
-                            fontSize = 12.sp,
-                            color = if (isRealtimePreview) Color(0xFFFFC857) else Color.White
-                        )
-                    }
+                    CyberTextButton("截图", Color.White, { onSaveSnapshot("save") }, modifier = Modifier.height(btnHeight))
+                    CyberTextButton(
+                        if (aiLoading) "AI分析中" else "AI分析",
+                        Color(0xFF00E5FF), onAiAnalyze,
+                        enabled = !aiLoading, modifier = Modifier.height(btnHeight)
+                    )
+                    CyberTextButton("AI设置", Color.White, onAiSettings, modifier = Modifier.height(btnHeight))
+                    CyberTextButton("悬浮窗", Color(0xFFFF2E88), onOverlay, modifier = Modifier.height(btnHeight))
+                    CyberTextButton("CG间隔", Color.White, { onAdjustInterval() }, modifier = Modifier.height(btnHeight))
+                    CyberTextButton(
+                        if (isRealtimePreview) "实时画面" else "定时CG",
+                        if (isRealtimePreview) Color(0xFF00E5FF) else Color.White,
+                        onTogglePreviewMode, modifier = Modifier.height(btnHeight)
+                    )
             }
         }
 
         // AI 回复选项（右侧竖排，点选后按预测值增减好感度）
-        if (aiOptions.isNotEmpty() || aiError != null) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 24.dp)
-                    .fillMaxWidth(0.45f)
-                    .zIndex(4f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                aiError?.let { error ->
+        // 文字背景透明、无底框，只靠阴影保可读；出现淡入右滑、消失淡出
+        var shownOptions by remember { mutableStateOf<List<AiOption>>(emptyList()) }
+        var shownError by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(aiOptions, aiError) {
+            if (aiOptions.isNotEmpty() || aiError != null) {
+                shownOptions = aiOptions
+                shownError = aiError
+            }
+        }
+        AnimatedVisibility(
+            visible = aiOptions.isNotEmpty() || aiError != null,
+            enter = fadeIn(tween(240)) + slideInHorizontally(tween(240)) { it / 4 },
+            exit = fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 4 },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 24.dp)
+                .fillMaxWidth(0.45f)
+                .zIndex(4f)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                shownError?.let { error ->
                     Text(
                         text = error,
-                        color = Color.White,
+                        color = Color(0xFFFF8A80),
                         fontSize = 14.sp,
-                        modifier = Modifier
-                            .background(Color(0xCC8B1E1E), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                        style = TextStyle(
+                            shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                     )
                 }
-                aiOptions.forEach { option ->
+                shownOptions.forEach { option ->
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val scale by animateFloatAsState(
+                        targetValue = if (pressed) 0.96f else 1f,
+                        animationSpec = tween(120), label = "optionPress"
+                    )
                     TextButton(
                         onClick = { onAiOptionSelected(option) },
+                        interactionSource = interaction,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xCC083E2C), RoundedCornerShape(12.dp))
+                            .graphicsLayer { scaleX = scale; scaleY = scale }
                     ) {
                         Text(
-                            text = option.text + "  (" +
-                                (if (option.delta >= 0) "+" else "") + option.delta + ")",
+                            text = "▸ " + option.text + "  ",
                             color = Color.White,
-                            fontSize = 16.sp
+                            fontSize = 17.sp,
+                            style = TextStyle(
+                                shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                            )
+                        )
+                        Text(
+                            text = "(" + (if (option.delta >= 0) "+" else "") +
+                                option.delta + ")",
+                            color = Color(0xFFFF2E88),
+                            fontSize = 15.sp,
+                            fontFamily = FontFamily.Monospace,
+                            style = TextStyle(
+                                shadow = Shadow(Color.Black, Offset(3f, 3f), 10f)
+                            )
                         )
                     }
                 }
@@ -1754,6 +1900,36 @@ private fun CameraScreenContent(
                     .zIndex(10f)
             )
         }
+    }
+}
+
+/** 主界面小按钮：等宽字、按压时轻微缩小的反馈（120ms，不拖沓）。 */
+@Composable
+private fun CyberTextButton(
+    text: String,
+    color: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = tween(120), label = "btnPress"
+    )
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interaction,
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+        modifier = modifier.graphicsLayer { scaleX = scale; scaleY = scale }
+    ) {
+        Text(
+            text = text, fontSize = 12.sp, color = color,
+            fontFamily = FontFamily.Monospace,
+            style = TextStyle(shadow = Shadow(Color.Black, Offset(2f, 2f), 6f))
+        )
     }
 }
 
@@ -1773,13 +1949,17 @@ private fun AffectionBar(
     barHeight: Dp = 180.dp,
     barWidth: Dp = 24.dp
 ) {
-    val clamped = affectionLevel.coerceIn(0f, 1f)
+    val clampedTarget = affectionLevel.coerceIn(0f, 1f)
+    val clamped by animateFloatAsState(
+        targetValue = clampedTarget,
+        animationSpec = tween(300), label = "affection"
+    )
     Box(
         modifier = modifier
             .width(barWidth)
             .height(barHeight)
             .clip(RoundedCornerShape(percent = 50))
-            .background(Color.White.copy(alpha = 0.3f)),
+            .background(Color(0xFF1A2433).copy(alpha = 0.55f)),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
@@ -1788,17 +1968,16 @@ private fun AffectionBar(
                 .padding(4.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
-            val fillColor = when {
-                clamped >= 0.85f -> Color(0xFF7030A0)
-                clamped <= 0.2f -> Color(0xFFA21011)
-                else -> Color(0xFFFF6FA5)
-            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(clamped)
                     .clip(RoundedCornerShape(percent = 50))
-                    .background(fillColor)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFFFF2E88), Color(0xFF00E5FF))
+                        )
+                    )
             )
         }
     }
