@@ -67,6 +67,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 // CompositionLocalProvider / LocalMinimumTouchTargetEnforcement removed to avoid dependency on material
@@ -123,6 +125,7 @@ import com.jstone.livegalgame.ai.GalState
 import com.jstone.livegalgame.ai.SpeechExtras
 import com.jstone.livegalgame.ai.PersonAnalyzer
 import com.jstone.livegalgame.ai.SensorFusion
+import com.jstone.livegalgame.ai.MapLocation
 import com.jstone.livegalgame.overlay.OverlayService
 import com.jstone.livegalgame.remote.RemoteServer
 import com.jstone.livegalgame.remote.RemoteService
@@ -141,6 +144,8 @@ import android.provider.MediaStore
 import android.view.View
 import com.jstone.livegalgame.R
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.cos
 import kotlin.random.Random
 import kotlin.math.min
 import kotlin.math.max
@@ -370,6 +375,12 @@ fun CameraScreen(
     val aiLoadingState = remember { mutableStateOf(false) }
     val aiErrorState = remember { mutableStateOf<String?>(null) }
     var showAiSettings by remember { mutableStateOf(false) }
+    var showPermissionGuide by remember {
+        mutableStateOf(!GalSettings.permissionGuideDone(context))
+    }
+    var permissionGuideAutoClose by remember {
+        mutableStateOf(!GalSettings.permissionGuideDone(context))
+    }
     // 选完回复后自己会把这句说出口：这段时间识别到的多半是自己的声音，
     // 要忽略，否则会把自己的回复当成对方的话再分析一遍
     val aiSuppressUntilState = remember { mutableStateOf(0L) }
@@ -535,10 +546,12 @@ fun CameraScreen(
     // 人物检测框设置载入 + 传感器融合（俯仰角/航向，身高距离几何解算用）
     LaunchedEffect(Unit) {
         GalState.espConfig.value = GalSettings.espConfig(context)
+        GalState.appContext = context.applicationContext
         SensorFusion.start(context)
+        MapLocation.start(context)
     }
     DisposableEffect(Unit) {
-        onDispose { SensorFusion.stop() }
+        onDispose { SensorFusion.stop(); MapLocation.stop() }
     }
 
     // 启动只起保存方案对应的一个：Agent 方案才起远程，API 方案绝不起 tsbridge
@@ -723,6 +736,18 @@ fun CameraScreen(
     }
 
     // --- UI 界面 ---
+
+    if (showPermissionGuide) {
+        PermissionGuideDialog(
+            autoCloseWhenAllGranted = permissionGuideAutoClose,
+            onClose = {
+                GalSettings.savePermissionGuideDone(context)
+                showPermissionGuide = false
+                // 刚授予位置权限时把定位拉起来
+                MapLocation.start(context)
+            }
+        )
+    }
 
     if (isIntervalDialogVisible) {
         AlertDialog(
@@ -1470,6 +1495,22 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             lastSimilarity = GalSettings.lastSimilarity(context)
                         }) { Text("刷新", color = Color(0xFF8AB4F8)) }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = {
+                            permissionGuideAutoClose = false
+                            showPermissionGuide = true
+                            closeSettings()
+                        }) {
+                            Text("重新打开权限引导", color = Color(0xFF00E5FF))
+                        }
+                        Checkbox(
+                            checked = espConfig.mapEnabled,
+                            onCheckedChange = {
+                                updateEsp(espConfig.copy(mapEnabled = it))
+                            }
+                        )
+                        Text("左上角地图/指南针", color = Color.White)
+                    }
                     Text("人物检测框（本地检测，不上传画面）", color = Color(0xFF00E5FF), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "角标框锁人、骨骼线、头顶名字/距离/年龄/身高（估算）。" +
@@ -1720,6 +1761,14 @@ private fun CameraScreenContent(
 
         // 人物检测框层（角标框/骨骼线/名字距离/侧边好感度条）
         EspOverlay(affectionLevel = affectionLevel)
+
+        // 左上角小地图/指南针/位置区（章节标签下方，避开好感度条）
+        MapCompassOverlay(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 110.dp, top = 100.dp)
+                .zIndex(3.5f)
+        )
 
         Column(
             modifier = Modifier
@@ -2044,6 +2093,349 @@ private fun CameraScreenContent(
                     .background(Color.White.copy(alpha = flashAlpha))
                     .zIndex(10f)
             )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    title: String, purpose: String,
+    isGranted: Boolean, action: (() -> Unit)?
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                (if (isGranted) "✓ " else "○ ") + title,
+                color = if (isGranted) Color(0xFF7BC47F) else Color.White,
+                fontSize = 15.sp
+            )
+            Text(purpose, color = Color(0xFF9FB3C8), fontSize = 12.sp)
+        }
+        if (isGranted) {
+            Text(
+                "已授予", color = Color(0xFF7BC47F), fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        } else if (action != null) {
+            TextButton(onClick = action) {
+                Text("去授予", color = Color(0xFFFF2E88))
+            }
+        }
+    }
+}
+
+/** 首次启动权限引导：逐项说明用途、一键授予、状态实时刷新，可跳过。 */
+@Composable
+private fun PermissionGuideDialog(
+    autoCloseWhenAllGranted: Boolean,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(700)
+            tick++
+        }
+    }
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { tick++ }
+    fun granted(permission: String): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, permission
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    val micGranted = tick >= 0 && granted(android.Manifest.permission.RECORD_AUDIO)
+    val cameraGranted = granted(android.Manifest.permission.CAMERA)
+    val notificationGranted = Build.VERSION.SDK_INT < 33 ||
+        granted(android.Manifest.permission.POST_NOTIFICATIONS)
+    val overlayGranted = Settings.canDrawOverlays(context)
+    val batteryGranted = runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE)
+            as android.os.PowerManager
+        pm.isIgnoringBatteryOptimizations(context.packageName)
+    }.getOrDefault(false)
+    val locationGranted = granted(android.Manifest.permission.ACCESS_FINE_LOCATION) ||
+        granted(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+    val allGranted = micGranted && cameraGranted && notificationGranted &&
+        overlayGranted && batteryGranted && locationGranted
+    LaunchedEffect(allGranted) {
+        if (allGranted && autoCloseWhenAllGranted) {
+            delay(600)
+            onClose()
+        }
+    }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(Color(0x99000000)),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedVisibility(
+                visible = visible,
+                enter = slideInVertically(tween(260)) { it / 4 } + fadeIn(tween(260)),
+                exit = slideOutVertically(tween(200)) { it / 4 } + fadeOut(tween(200))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 680.dp)
+                        .fillMaxHeight(0.85f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xF20B111A))
+                        .border(
+                            1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f),
+                            RoundedCornerShape(18.dp)
+                        )
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "权限引导", color = Color(0xFF00E5FF), fontSize = 20.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        "这些权限都在本机用，不上传画面、声音和位置。逐项点「去授予」，都绿了就能完整用了；也可以先跳过，之后在设置里重新打开。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    PermissionRow("麦克风", "离线语音识别、声纹录入和分人", micGranted) {
+                        runtimeLauncher.launch(
+                            arrayOf(android.Manifest.permission.RECORD_AUDIO)
+                        )
+                    }
+                    PermissionRow("相机", "画面预览和人物检测框", cameraGranted) {
+                        runtimeLauncher.launch(
+                            arrayOf(android.Manifest.permission.CAMERA)
+                        )
+                    }
+                    PermissionRow(
+                        "悬浮窗（显示在其他应用上层）",
+                        "切到别的 App 时字幕和选项还浮在上面", overlayGranted
+                    ) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                        }
+                    }
+                    PermissionRow("通知", "常驻保活通知，远程接口切后台不断", notificationGranted) {
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            runtimeLauncher.launch(
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
+                            )
+                        }
+                    }
+                    PermissionRow("忽略电池优化", "后台监听和远程接口不被系统杀掉", batteryGranted) {
+                        val opened = runCatching {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:" + context.packageName)
+                                )
+                            )
+                            true
+                        }.getOrDefault(false)
+                        if (!opened) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        }
+                    }
+                    PermissionRow(
+                        "精确位置", "左上角小地图显示你所在位置和指南针",
+                        locationGranted
+                    ) {
+                        runtimeLauncher.launch(
+                            arrayOf(
+                                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                android.Manifest.permission.ACCESS_COARSE_LOCATION
+                            )
+                        )
+                    }
+                    PermissionRow(
+                        "陀螺仪 / 加速度计 / 磁力计",
+                        "算俯仰角、方位和指南针；传感器不用授权，直接可用",
+                        true, null
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onClose) {
+                            Text("先跳过", color = Color.White)
+                        }
+                        TextButton(onClick = onClose) {
+                            Text(
+                                if (allGranted) "全部授予，进入主界面" else "进入主界面",
+                                color = Color(0xFF00E5FF), fontSize = 16.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 左上角小地图/指南针/位置区：实时坐标+地名、指南针航向，
+ * 点开可拉起已装的百度/高德/谷歌地图，没装给网页地图兜底。
+ */
+@Composable
+private fun MapCompassOverlay(modifier: Modifier = Modifier) {
+    val config = GalState.espConfig.value
+    if (!config.mapEnabled) return
+    val context = LocalContext.current
+    var tick by remember { mutableStateOf(0) }
+    var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(250)
+            tick++
+        }
+    }
+    val heading = if (tick >= 0) SensorFusion.headingDeg else 0f
+    val lat = GalState.locationLat.value
+    val lon = GalState.locationLon.value
+    val placeName = GalState.locationName.value
+    val accuracy = GalState.locationAccuracyM.value
+    val direction = listOf(
+        "北", "东北", "东", "东南", "南", "西南", "西", "西北"
+    )[(((heading + 22.5f) % 360f) / 45f).toInt().coerceIn(0, 7)]
+    fun installed(pkg: String): Boolean = runCatching {
+        context.packageManager.getPackageInfo(pkg, 0)
+        true
+    }.getOrDefault(false)
+    fun openMap(uri: String, pkg: String?) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+        if (pkg != null) intent.setPackage(pkg)
+        runCatching { context.startActivity(intent) }
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xB30B111A))
+            .border(
+                1.dp, Color(0xFF00E5FF).copy(alpha = 0.45f),
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 指南针：圆圈+指北针，航向变化实时转
+            Canvas(modifier = Modifier.size(34.dp)) {
+                val center = Offset(size.width / 2, size.height / 2)
+                val radius = size.minDimension / 2 - 2f
+                drawCircle(
+                    Color(0xFF00E5FF).copy(alpha = 0.6f), radius, center,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f)
+                )
+                val rad = Math.toRadians((-heading).toDouble())
+                val north = Offset(
+                    center.x + (sin(rad) * radius * 0.85f).toFloat(),
+                    center.y - (cos(rad) * radius * 0.85f).toFloat()
+                )
+                val south = Offset(
+                    center.x - (sin(rad) * radius * 0.85f).toFloat(),
+                    center.y + (cos(rad) * radius * 0.85f).toFloat()
+                )
+                drawLine(Color(0xFFFF2E88), center, north, strokeWidth = 3f)
+                drawLine(Color.White.copy(alpha = 0.7f), center, south, strokeWidth = 2f)
+                drawCircle(Color(0xFF00E5FF), 2.5f, center)
+            }
+            Column {
+                Text(
+                    "指南针 $direction ${heading.toInt()}°",
+                    color = Color(0xFF00E5FF), fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    when {
+                        lat == null || lon == null -> "定位中…（点开选地图）"
+                        placeName.isNotBlank() -> placeName
+                        else -> String.format("%.5f, %.5f", lat, lon)
+                    },
+                    color = Color.White, fontSize = 12.sp, maxLines = 1
+                )
+                if (lat != null && lon != null) {
+                    Text(
+                        String.format("%.5f, %.5f", lat, lon) +
+                            if (accuracy > 0) " ±${accuracy.toInt()}m" else "",
+                        color = Color(0xFF9FB3C8), fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace, maxLines = 1
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { -it / 3 },
+            exit = fadeOut(tween(150))
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (lat != null && lon != null) {
+                    if (installed("com.baidu.BaiduMap")) {
+                        TextButton(onClick = {
+                            openMap(
+                                "baidumap://map/marker?location=$lat,$lon" +
+                                    "&title=当前位置&src=LiveGalGame",
+                                "com.baidu.BaiduMap"
+                            )
+                        }) { Text("百度地图", color = Color(0xFF00E5FF), fontSize = 12.sp) }
+                    }
+                    if (installed("com.autonavi.minimap")) {
+                        TextButton(onClick = {
+                            openMap(
+                                "androidamap://viewMap?sourceApplication=LiveGalGame" +
+                                    "&poiname=当前位置&lat=$lat&lon=$lon&dev=0",
+                                "com.autonavi.minimap"
+                            )
+                        }) { Text("高德地图", color = Color(0xFF00E5FF), fontSize = 12.sp) }
+                    }
+                    if (installed("com.google.android.apps.maps")) {
+                        TextButton(onClick = {
+                            openMap(
+                                "geo:$lat,$lon?q=$lat,$lon(当前位置)",
+                                "com.google.android.apps.maps"
+                            )
+                        }) { Text("谷歌地图", color = Color(0xFF00E5FF), fontSize = 12.sp) }
+                    }
+                    TextButton(onClick = {
+                        openMap(
+                            "https://www.openstreetmap.org/?mlat=$lat&mlon=$lon" +
+                                "#map=16/$lat/$lon",
+                            null
+                        )
+                    }) { Text("网页地图", color = Color.White, fontSize = 12.sp) }
+                } else {
+                    Text(
+                        "还没定到位，授予精确位置后再试",
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
+                    )
+                }
+            }
         }
     }
 }
