@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
@@ -843,9 +844,9 @@ fun CameraScreen(
             autoAnalyze, saved.asrModel
         )
 
-        // 紧凑卡片式二级菜单：居中、可滚动、点外部关闭，不再全屏糊满；
-        // 横屏宽 58%/高 72%，竖屏宽 88%/高 70%，深色干净底，
-        // 霓虹只用在细描边和文字点缀
+        // 紧凑卡片式二级菜单：居中、可滚动、点外部关闭，背景板收小；
+        // 横屏宽 44%/高自适应上限 62% 屏高，竖屏宽 80%/高上限 65%，
+        // 半透明深色底，霓虹只用在细描边和文字点缀
         val settingsConfig = LocalConfiguration.current
         val settingsLandscape =
             settingsConfig.screenWidthDp > settingsConfig.screenHeightDp
@@ -868,7 +869,7 @@ fun CameraScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x99000000))
+                    .background(Color(0x73000000))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -882,44 +883,47 @@ fun CameraScreen(
                 ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(if (settingsLandscape) 0.58f else 0.88f)
-                        .widthIn(max = if (settingsLandscape) 520.dp else 440.dp)
-                        .fillMaxHeight(if (settingsLandscape) 0.72f else 0.70f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xF20B111A))
+                        .fillMaxWidth(if (settingsLandscape) 0.44f else 0.80f)
+                        .widthIn(max = if (settingsLandscape) 400.dp else 380.dp)
+                        .heightIn(
+                            max = (settingsConfig.screenHeightDp *
+                                (if (settingsLandscape) 0.62f else 0.65f)).dp
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xD10B111A))
                         .border(
                             1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f),
-                            RoundedCornerShape(18.dp)
+                            RoundedCornerShape(16.dp)
                         )
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {}
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                 // 去掉按钮/勾选框 48dp 最小触控尺寸顶高，默认字号收一档
                 CompositionLocalProvider(
                     LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
-                    LocalTextStyle provides TextStyle(fontSize = 13.sp)
+                    LocalTextStyle provides TextStyle(fontSize = 12.sp)
                 ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color(0xFF00E5FF), fontSize = 16.sp, fontFamily = FontFamily.Monospace)
+                    Text(if (analysisMode == "agent") "绑定 Agent（内置 Tailscale）" else "添加 AI 渠道", color = Color(0xFF00E5FF), fontSize = 14.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "分析方案（二选一，切换立即生效）当前生效：" +
                             if (analysisMode == "agent") "绑定 Agent" else "第三方 AI 渠道",
-                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                        color = Color(0xFF9FB3C8), fontSize = 12.sp
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(
                             "api" to "第三方 AI 渠道（填 Key）",
                             "agent" to "绑定 Agent（不用 Key）"
                         ).forEach { (value, label) ->
-                            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                                 onClick = {
                                     // 严格互斥：切换立即落盘，停掉另一方案
                                     analysisMode = value
@@ -947,7 +951,7 @@ fun CameraScreen(
                                     RoundedCornerShape(20.dp)
                                 )
                             ) {
-                                Text(label, color = Color.White, fontSize = 13.sp)
+                                Text(label, color = Color.White, fontSize = 12.sp)
                             }
                         }
                     }
@@ -957,9 +961,9 @@ fun CameraScreen(
                                 "2) 点「复制 Agent 接入说明」发给你的 Agent；" +
                                 "3) 保存。之后每句话 Agent 拉走分析、回填选项，" +
                                 "不用填任何 API Key。",
-                            color = Color(0xFF9FB3C8), fontSize = 12.sp
+                            color = Color(0xFF9FB3C8), fontSize = 11.sp
                         )
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             val ip = GalState.remoteIp.value ?: "<手机的 Tailscale 地址>"
                             // 复制内容带完整 Token 明文和全部接口说明，
                             // 整段粘给任何 Agent 就能照着直接接入；
@@ -1038,7 +1042,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         }
                     }
                     if (analysisMode == "agent") {
-                    Text("远程（内置 Tailscale）", color = Color(0xFF9FB3C8), fontSize = 13.sp)
+                    Text("远程（内置 Tailscale）", color = Color(0xFF9FB3C8), fontSize = 12.sp)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = remoteEnabled,
@@ -1056,19 +1060,19 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     Text(
                         "状态：" + GalState.remoteStatus.value +
                             (if (GalState.remoteResident.value) "（常驻中，切后台不断）" else ""),
-                        color = Color.White, fontSize = 13.sp
+                        color = Color.White, fontSize = 12.sp
                     )
                     var tokenTick by remember { mutableStateOf(0) }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         // 掩码显示，别整串明文常驻（截图会暴露）
                         Text(
                             "Token：••••••••（已隐藏，旧 Token 已自动轮换）",
-                            color = Color(0xFF9FB3C8), fontSize = 12.sp
+                            color = Color(0xFF9FB3C8), fontSize = 11.sp
                         )
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             clipboard.setText(
                                 androidx.compose.ui.text.AnnotatedString(
                                     GalSettings.remoteToken(context)
@@ -1081,7 +1085,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         }) {
                             Text("复制 Token", color = Color(0xFF8AB4F8))
                         }
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             GalSettings.resetRemoteToken(context)
                             tokenTick++
                             android.widget.Toast.makeText(
@@ -1095,8 +1099,8 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     }
                     if (remoteEnabled && GalState.remoteIp.value == null) {
                         val authUrl = GalState.remoteAuthUrl.value
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                                 enabled = authUrl != null,
                                 onClick = {
                                     authUrl?.let { url ->
@@ -1132,7 +1136,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                 )
                             }
                             if (authUrl != null) {
-                                TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                                TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                                     clipboard.setText(
                                         androidx.compose.ui.text.AnnotatedString(authUrl)
                                     )
@@ -1140,14 +1144,14 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                     Text("复制登录链接", color = Color(0xFF8AB4F8))
                                 }
                             }
-                            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                                 RemoteServer.restartTsBridge(context)
                             }) {
                                 Text("重新获取登录链接", color = Color.White)
                             }
                         }
                         authUrl?.let {
-                            Text(it, color = Color(0xFF9FB3C8), fontSize = 11.sp)
+                            Text(it, color = Color(0xFF9FB3C8), fontSize = 10.sp)
                         }
                     }
                     OutlinedTextField(
@@ -1160,9 +1164,9 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         "浏览器登录走不通时用 auth key：在电脑打开 " +
                             "login.tailscale.com → Settings → Keys → " +
                             "Generate auth key，生成后粘贴到上面，点下面按钮立即生效。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
-                    TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                    TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                         GalSettings.save(
                             context, hotwords, punctuation,
                             true, tsAuthKey, analysisMode, musicEnabled
@@ -1176,18 +1180,18 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     }) {
                         Text("用 auth key 登录（立即生效）", color = Color(0xFF8AB4F8))
                     }
-                    Text("远程日志（卡住时截图这块）", color = Color(0xFF9FB3C8), fontSize = 13.sp)
+                    Text("远程日志（卡住时截图这块）", color = Color(0xFF9FB3C8), fontSize = 12.sp)
                     Text(
                         "进程状态：" + GalState.remoteStatus.value +
                             "；登录链接：" +
                             (GalState.remoteAuthUrl.value ?: "还没拿到") +
                             "；地址：" + (GalState.remoteIp.value ?: "未连上"),
-                        color = Color.White, fontSize = 12.sp
+                        color = Color.White, fontSize = 11.sp
                     )
                     GalState.remoteLog.takeLast(15).forEach { logLine ->
-                        Text(logLine, color = Color(0xFF9FB3C8), fontSize = 11.sp)
+                        Text(logLine, color = Color(0xFF9FB3C8), fontSize = 10.sp)
                     }
-                    TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                    TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                         clipboard.setText(
                             androidx.compose.ui.text.AnnotatedString(
                                 GalState.remoteLog.joinToString("\n")
@@ -1198,14 +1202,14 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     }
                     }
                     if (analysisMode == "api") {
-                    Text("兼容协议", color = Color(0xFF9FB3C8), fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("兼容协议", color = Color(0xFF9FB3C8), fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(
                             "openai" to "OpenAI",
                             "anthropic" to "Anthropic",
                             "responses" to "Responses"
                         ).forEach { (value, label) ->
-                            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                                 onClick = { protocol = value },
                                 modifier = Modifier.background(
                                     if (protocol == value) Color(0xFF3A4A5E)
@@ -1213,12 +1217,12 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                     RoundedCornerShape(20.dp)
                                 )
                             ) {
-                                Text(label, color = Color.White, fontSize = 13.sp)
+                                Text(label, color = Color.White, fontSize = 12.sp)
                             }
                         }
                     }
-                    Text("常用预设（选完只填 Key）", color = Color(0xFF9FB3C8), fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("常用预设（选完只填 Key）", color = Color(0xFF9FB3C8), fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(
                             "DeepSeek" to ("https://api.deepseek.com/v1" to "deepseek-chat"),
                             "硅基流动" to ("https://api.siliconflow.cn/v1" to
@@ -1226,7 +1230,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             "智谱" to ("https://open.bigmodel.cn/api/paas/v4" to "glm-4-flash"),
                             "OpenAI" to ("https://api.openai.com/v1" to "gpt-4o-mini")
                         ).forEach { (name, preset) ->
-                            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                                 onClick = {
                                     protocol = "openai"
                                     baseUrl = preset.first
@@ -1238,7 +1242,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                     RoundedCornerShape(20.dp)
                                 )
                             ) {
-                                Text(name, color = Color.White, fontSize = 13.sp)
+                                Text(name, color = Color.White, fontSize = 12.sp)
                             }
                         }
                     }
@@ -1249,7 +1253,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         OutlinedTextField(
                             value = apiKey, onValueChange = { apiKey = it },
@@ -1261,27 +1265,27 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             },
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             clipboard.getText()?.text?.let { apiKey = it.trim() }
                         }) { Text("粘贴", color = Color(0xFF8AB4F8)) }
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = { showKey = !showKey }) {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = { showKey = !showKey }) {
                             Text(if (showKey) "隐藏" else "显示", color = Color(0xFF8AB4F8))
                         }
                     }
                     Text(
                         "Key 只存本机，只发往上面填的地址。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         OutlinedTextField(
                             value = modelName, onValueChange = { modelName = it },
                             label = { Text("模型（可手动填）") }, singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                             enabled = !fetching,
                             onClick = {
                                 fetching = true
@@ -1305,10 +1309,10 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         }
                     }
                     fetchError?.let {
-                        Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                        Text(it, color = Color(0xFFFF8A80), fontSize = 11.sp)
                     }
                     fetchedModels.forEach { fetched ->
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                             onClick = { modelName = fetched },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1318,13 +1322,13 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                     RoundedCornerShape(10.dp)
                                 )
                         ) {
-                            Text(fetched, color = Color.White, fontSize = 13.sp)
+                            Text(fetched, color = Color.White, fontSize = 12.sp)
                         }
                     }
                     Text(
                         "语音识别是内置离线引擎，不用联网、不用 Key。" +
                             "这里填的渠道只负责 AI 分析。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -1334,7 +1338,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         Text("每句说完自动分析", color = Color.White)
                     }
                     }
-                    Text("通用设置", color = Color(0xFF9FB3C8), fontSize = 13.sp)
+                    Text("通用设置", color = Color(0xFF9FB3C8), fontSize = 12.sp)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
                             checked = musicEnabled,
@@ -1346,7 +1350,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         )
                         Text("背景音乐", color = Color.White)
                     }
-                    Text("热词（人名、地名，一行一个）", color = Color(0xFF9FB3C8), fontSize = 13.sp)
+                    Text("热词（人名、地名，一行一个）", color = Color(0xFF9FB3C8), fontSize = 12.sp)
                     OutlinedTextField(
                         value = hotwords, onValueChange = { hotwords = it },
                         label = { Text("例如：螺母") },
@@ -1359,13 +1363,13 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         )
                         Text("标点恢复（离线模型）", color = Color.White)
                     }
-                    Text("声纹分人", color = Color(0xFF9FB3C8), fontSize = 13.sp)
-                    Text(enrollStatus, color = Color.White, fontSize = 13.sp)
+                    Text("声纹分人", color = Color(0xFF9FB3C8), fontSize = 12.sp)
+                    Text(enrollStatus, color = Color.White, fontSize = 12.sp)
                     Text(
                         "点开始后照着念下面四句，念完一句停一下会自动跳下一句。" +
                             "安静环境、离手机一臂远、正常音量，四句念完最准（约 15 秒）。" +
                             "旧声纹在新录成功前不会被覆盖。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     ENROLL_PROMPTS.forEachIndexed { index, prompt ->
                         val isCurrent = enrolling && enrollStep == index
@@ -1382,11 +1386,11 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                     if (isCurrent) Color(0xFF2A3A4F) else Color(0xFF232D3A),
                                     RoundedCornerShape(10.dp)
                                 )
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                             enabled = !enrolling,
                             onClick = {
                                 enrolling = true
@@ -1447,11 +1451,11 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             )
                         }
                         if (enrolling) {
-                            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = { enrollStop = true }) {
+                            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = { enrollStop = true }) {
                                 Text("提前结束并保存", color = Color(0xFFFFCC80))
                             }
                         }
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                             enabled = !enrolling,
                             onClick = {
                                 GalSettings.clearEmbedding(context)
@@ -1465,12 +1469,12 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         "判定阈值 " + String.format("%.2f", speakerThreshold) +
                             "：相似度达到它才判【我】。自己常被判【对方】就调宽松，" +
                             "别人常被判【我】就调严格。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         listOf(0.45f to "宽松 0.45", 0.55f to "标准 0.55", 0.65f to "严格 0.65")
                             .forEach { (value, label) ->
-                                TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), 
+                                TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), 
                                     onClick = {
                                         speakerThreshold = value
                                         GalSettings.saveSpeakerThreshold(context, value)
@@ -1494,7 +1498,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             if (lastSimilarity < 0f) "上次识别相似度：还没识别过"
@@ -1502,14 +1506,14 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                                 String.format("%.2f", lastSimilarity) +
                                 if (lastSimilarity >= speakerThreshold) "（判为【我】）"
                                 else "（判为【对方】）",
-                            color = Color.White, fontSize = 13.sp
+                            color = Color.White, fontSize = 12.sp
                         )
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             lastSimilarity = GalSettings.lastSimilarity(context)
                         }) { Text("刷新", color = Color(0xFF8AB4F8)) }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             permissionGuideAutoClose = false
                             showPermissionGuide = true
                             closeSettings()
@@ -1524,13 +1528,13 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         )
                         Text("左上角地图/指南针", color = Color.White)
                     }
-                    Text("人物检测框（本地检测，不上传画面）", color = Color(0xFF00E5FF), fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    Text("人物检测框（本地检测，不上传画面）", color = Color(0xFF00E5FF), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "角标框锁人、骨骼线、头顶名字/距离/年龄/身高（估算）。" +
                             "身高距离用陀螺仪+加速度计俯仰角和手机离地高三角解算，" +
                             "脚看不见时退化估算并标可信度。档案显示在画面里最大的人身上" +
                             "（不做身份识别）。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -1547,7 +1551,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     Text(
                         "线宽 " + String.format("%.1f", espConfig.lineWidth) +
                             " · 字号 " + espConfig.fontSize.toInt(),
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     Slider(
                         value = espConfig.lineWidth,
@@ -1562,7 +1566,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     Text(
                         "手机离地高 " + String.format("%.2f", espConfig.phoneHeightM) +
                             " 米 · 自己身高 " + espConfig.userHeightCm.toInt() + " 厘米",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     Slider(
                         value = espConfig.phoneHeightM,
@@ -1574,7 +1578,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         onValueChange = { updateEsp(espConfig.copy(userHeightCm = it)) },
                         valueRange = 140f..200f, steps = 59
                     )
-                    TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                    TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                         // 水平举手机对准前方时点：把当前俯仰读数归零校准
                         updateEsp(
                             espConfig.copy(
@@ -1613,10 +1617,10 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = { closeSettings() }) {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = { closeSettings() }) {
                             Text("取消", color = Color.White)
                         }
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                             GalSettings.saveEspConfig(
                                 context,
                                 espConfig.copy(
@@ -1640,7 +1644,7 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                             closeSettings()
                         }) {
                             Text(
-                                "保存", color = Color(0xFF00E5FF), fontSize = 15.sp,
+                                "保存", color = Color(0xFF00E5FF), fontSize = 13.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
@@ -1749,7 +1753,10 @@ private fun CameraScreenContent(
     val scaleFactor = (scaleBase * 1.25f).coerceIn(0.85f, 1.75f)
 
     val density = LocalDensity.current
-    val chapterBottomOffset = 24.dp + 68.dp
+    // 小地图贴左上角（8dp 边距）：罗盘条 18 + 圆 104 + 角度标签约 18，
+    // 好感度条移到地图下方；地图关掉时恢复原来的章节标签下方位置
+    val minimapEnabled = GalState.espConfig.value.mapEnabled
+    val chapterBottomOffset = if (minimapEnabled) 160.dp else 24.dp + 68.dp
     val heartSize = (40f * scaleFactor).dp
     val spacerHeight = (4f * scaleFactor).dp
     val affectionBarWidth = (24f * scaleFactor).dp
@@ -1776,19 +1783,26 @@ private fun CameraScreenContent(
         // 人物检测框层（角标框/骨骼线/名字距离/侧边好感度条）
         EspOverlay(affectionLevel = affectionLevel)
 
-        // 左上角小地图/指南针/位置区（章节标签下方，避开好感度条）
+        // 左上角小地图：真正贴屏幕左上角，只留 8dp 小边距
         MapCompassOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 100.dp, top = 94.dp)
+                .padding(start = 8.dp, top = 8.dp)
                 .zIndex(3.5f)
         )
 
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 32.dp)
-                .offset(x = 30.dp, y = columnTopOffset)
+                .then(
+                    if (minimapEnabled) {
+                        // 与圆地图同宽居中，排在地图下方不重叠
+                        Modifier.padding(start = 8.dp).width(104.dp)
+                    } else {
+                        Modifier.padding(start = 32.dp).offset(x = 30.dp)
+                    }
+                )
+                .offset(y = columnTopOffset)
                 .zIndex(3f),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1806,14 +1820,21 @@ private fun CameraScreenContent(
             )
         }
 
-        // 左上角章节标签背景
+        // 章节标签：小地图开着时移到地图右侧并缩小避让，关掉时回左上角
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(top = 24.dp)
+                .padding(
+                    start = if (minimapEnabled) 120.dp else 0.dp,
+                    top = if (minimapEnabled) 8.dp else 24.dp
+                )
                 .zIndex(2f)
         ) {
-            val baseModifier = Modifier.width(180.dp).height(68.dp)
+            val baseModifier = if (minimapEnabled) {
+                Modifier.width(150.dp).height(48.dp)
+            } else {
+                Modifier.width(180.dp).height(68.dp)
+            }
             if (hasChapterDrawable) {
                 Image(
                     painter = painterResource(id = R.drawable.chapter),
@@ -1838,13 +1859,13 @@ private fun CameraScreenContent(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .padding(start = 24.dp, end = 16.dp),
+                    .padding(start = if (minimapEnabled) 16.dp else 24.dp, end = 12.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = chapterTitle,
                     color = Color(0xFF00E5FF),
-                    fontSize = 18.sp,
+                    fontSize = if (minimapEnabled) 15.sp else 18.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1
                 )
@@ -2118,24 +2139,24 @@ private fun PermissionRow(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 (if (isGranted) "✓ " else "○ ") + title,
                 color = if (isGranted) Color(0xFF7BC47F) else Color.White,
-                fontSize = 13.sp
+                fontSize = 12.sp
             )
-            Text(purpose, color = Color(0xFF9FB3C8), fontSize = 11.sp)
+            Text(purpose, color = Color(0xFF9FB3C8), fontSize = 10.sp)
         }
         if (isGranted) {
             Text(
-                "已授予", color = Color(0xFF7BC47F), fontSize = 12.sp,
+                "已授予", color = Color(0xFF7BC47F), fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
             )
         } else if (action != null) {
-            TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = action) {
+            TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = action) {
                 Text("去授予", color = Color(0xFFFF2E88))
             }
         }
@@ -2194,7 +2215,7 @@ private fun PermissionGuideDialog(
         )
     ) {
         Box(
-            modifier = Modifier.fillMaxSize().background(Color(0x99000000)),
+            modifier = Modifier.fillMaxSize().background(Color(0x73000000)),
             contentAlignment = Alignment.Center
         ) {
             AnimatedVisibility(
@@ -2204,30 +2225,33 @@ private fun PermissionGuideDialog(
             ) {
                 CompositionLocalProvider(
                     LocalMinimumInteractiveComponentSize provides Dp.Unspecified,
-                    LocalTextStyle provides TextStyle(fontSize = 13.sp)
+                    LocalTextStyle provides TextStyle(fontSize = 12.sp)
                 ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(if (guideLandscape) 0.58f else 0.88f)
-                        .widthIn(max = if (guideLandscape) 520.dp else 440.dp)
-                        .fillMaxHeight(if (guideLandscape) 0.72f else 0.70f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color(0xF20B111A))
+                        .fillMaxWidth(if (guideLandscape) 0.44f else 0.80f)
+                        .widthIn(max = if (guideLandscape) 400.dp else 380.dp)
+                        .heightIn(
+                            max = (guideConfig.screenHeightDp *
+                                (if (guideLandscape) 0.62f else 0.65f)).dp
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xD10B111A))
                         .border(
                             1.dp, Color(0xFF00E5FF).copy(alpha = 0.55f),
-                            RoundedCornerShape(18.dp)
+                            RoundedCornerShape(16.dp)
                         )
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        "权限引导", color = Color(0xFF00E5FF), fontSize = 16.sp,
+                        "权限引导", color = Color(0xFF00E5FF), fontSize = 14.sp,
                         fontFamily = FontFamily.Monospace
                     )
                     Text(
                         "这些权限都在本机用，不上传画面、声音和位置。逐项点「去授予」，都绿了就能完整用了；也可以先跳过，之后在设置里重新打开。",
-                        color = Color(0xFF9FB3C8), fontSize = 12.sp
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     PermissionRow("麦克风", "离线语音识别、声纹录入和分人", micGranted) {
                         runtimeLauncher.launch(
@@ -2297,13 +2321,13 @@ private fun PermissionGuideDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = onClose) {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = onClose) {
                             Text("先跳过", color = Color.White)
                         }
-                        TextButton(contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), onClick = onClose) {
+                        TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = onClose) {
                             Text(
                                 if (allGranted) "全部授予，进入主界面" else "进入主界面",
-                                color = Color(0xFF00E5FF), fontSize = 14.sp,
+                                color = Color(0xFF00E5FF), fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
@@ -2387,7 +2411,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                                 conn.readTimeout = 4000
                                 conn.setRequestProperty(
                                     "User-Agent",
-                                    "LiveGalGame/1.10.8 (Android; personal minimap)"
+                                    "LiveGalGame/1.10.9 (Android; personal minimap)"
                                 )
                                 conn.inputStream.use { it.readBytes() }
                             }.getOrNull()
@@ -2631,25 +2655,26 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
 }
 
 /**
- * 顶部横向罗盘刻度条（和平精英式）：当前朝向居中，刻度随航向滚动，
- * 45° 一格标方位字母/角度数字，中心青色三角指当前朝向。
+ * 罗盘刻度条（和平精英式）：收窄到与圆地图同宽(104dp)整合在圆上方，
+ * 当前朝向居中，刻度随航向滚动，45° 一格标方位字母/角度数字，
+ * 中心青色三角指当前朝向，不再横条悬在屏幕中间。
  */
 @Composable
 private fun CompassStrip(heading: Float) {
     Box(
         modifier = Modifier
-            .width(176.dp)
-            .height(20.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .width(104.dp)
+            .height(18.dp)
+            .clip(RoundedCornerShape(9.dp))
             .background(Color(0x990B111A))
             .border(
                 1.dp, Color(0xFF00E5FF).copy(alpha = 0.35f),
-                RoundedCornerShape(10.dp)
+                RoundedCornerShape(9.dp)
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val centerX = size.width / 2
-            val pxPerDeg = size.width / 90f
+            val pxPerDeg = size.width / 70f
             val paint = android.graphics.Paint().apply {
                 isAntiAlias = true
                 textAlign = android.graphics.Paint.Align.CENTER
@@ -2702,8 +2727,8 @@ private fun CompassStrip(heading: Float) {
 }
 
 /**
- * 左上角和平精英式小地图：顶部罗盘刻度条 + 圆形地图 + 角度小字，
- * 不再有位置文字卡。点圆拉起已装的百度/高德/谷歌地图，
+ * 左上角和平精英式小地图：贴左上角，罗盘刻度条(与圆同宽) + 圆形地图 +
+ * 圆下角度小标签，整组同宽对齐。点圆拉起已装的百度/高德/谷歌地图，
  * 都没有给网页地图（在 CircularMiniMap 里）。
  */
 @Composable
@@ -2722,20 +2747,20 @@ private fun MapCompassOverlay(modifier: Modifier = Modifier) {
         "北", "东北", "东", "东南", "南", "西南", "西", "西北"
     )[(((heading + 22.5f) % 360f) / 45f).toInt().coerceIn(0, 7)]
     Column(
-        modifier = modifier,
+        modifier = modifier.width(104.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         CompassStrip(heading)
         CircularMiniMap()
         Text(
             "$direction ${heading.toInt()}°",
-            color = Color(0xFF00E5FF), fontSize = 11.sp,
+            color = Color(0xFF00E5FF), fontSize = 10.sp,
             fontFamily = FontFamily.Monospace, maxLines = 1,
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(7.dp))
                 .background(Color(0x990B111A))
-                .padding(horizontal = 7.dp, vertical = 2.dp)
+                .padding(horizontal = 6.dp, vertical = 1.dp)
         )
     }
 }
