@@ -297,7 +297,11 @@ object RemoteServer {
             .put(
                 "instruction",
                 "根据 sentences 给出 3 个回复选项，POST /options 回填 " +
-                    "{\"id\":<id>,\"options\":[{\"text\":\"选项\",\"delta\":好感度增量-10到10}]}"
+                    "{\"id\":<id>,\"options\":[{\"text\":\"选项\",\"delta\":好感度增量-10到10," +
+                    "\"tag\":\"温柔\"}]}。三选项风格拉开分工：一稳妥温柔、一幽默调皮、" +
+                    "一直接直球，不要三个都稳妥；每个选项带 tag 情感标签" +
+                    "（温柔/幽默/直接/调皮/认真选最贴的一个，可省略）；" +
+                    "delta 拉开差距（如 +4、+1、-2），不要都挤在 0 附近。"
             )
     }
 
@@ -314,7 +318,12 @@ object RemoteServer {
             val text = item.optString("text").trim()
             if (text.isBlank()) continue
             options.add(
-                AiOption(text, item.optInt("delta", 0).coerceIn(-10, 10))
+                AiOption(
+                    text,
+                    item.optInt("delta", 0).coerceIn(-10, 10),
+                    // tag 可选：旧 Agent 没给就是空串，不报错
+                    item.optString("tag").trim().take(6)
+                )
             )
         }
         if (options.isEmpty()) {
@@ -332,6 +341,7 @@ object RemoteServer {
         GalState.options.value.forEach { option ->
             options.put(
                 JSONObject().put("text", option.text).put("delta", option.delta)
+                    .put("tag", option.tag)
             )
         }
         val healthAgeS = if (lastHealthAtMs > 0)
