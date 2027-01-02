@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
@@ -45,6 +46,7 @@ class OverlayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var windowManager: WindowManager? = null
     private var rootView: LinearLayout? = null
+    private var windowParams: WindowManager.LayoutParams? = null
     private var captionView: TextView? = null
     private var optionsBox: LinearLayout? = null
     private var engine: AsrEngine? = null
@@ -82,6 +84,16 @@ class OverlayService : Service() {
             ACTION_CLOSE -> stopSelf()
         }
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (rootView != null) {
+            val oldX = windowParams?.x ?: 0
+            val oldY = windowParams?.y ?: dp(48)
+            removeWindow()
+            showWindow(oldX, oldY)
+        }
     }
 
     override fun onDestroy() {
@@ -238,7 +250,7 @@ class OverlayService : Service() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).roundToInt()
 
-    private fun showWindow() {
+    private fun showWindow(startX: Int = 0, startY: Int = dp(48)) {
         val manager = getSystemService(WindowManager::class.java)
         windowManager = manager
         val root = LinearLayout(this).apply {
@@ -277,16 +289,50 @@ class OverlayService : Service() {
             setOnClickListener { stopSelf() }
         })
         root.addView(titleRow)
+        // 分栏原则与主界面一致：宽窗左右分（接收字幕左、回复选项右），
+        // 窄窗上下分（字幕上、选项下），两边互不重叠
+        val windowWidthDp =
+            resources.displayMetrics.widthPixels * 0.86f /
+                resources.displayMetrics.density
+        val sideBySide = windowWidthDp >= 560f
+        val content = LinearLayout(this).apply {
+            orientation = if (sideBySide) {
+                LinearLayout.HORIZONTAL
+            } else {
+                LinearLayout.VERTICAL
+            }
+        }
         captionView = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 16f
-            maxLines = 4
+            textSize = if (sideBySide) 15f else 16f
+            maxLines = if (sideBySide) 6 else 4
+            layoutParams = if (sideBySide) {
+                LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { marginEnd = dp(8) }
+            } else {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
         }
-        root.addView(captionView)
+        content.addView(captionView)
         optionsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = if (sideBySide) {
+                LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                )
+            } else {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
         }
-        root.addView(optionsBox)
+        content.addView(optionsBox)
+        root.addView(content)
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -301,8 +347,10 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(48)
+            x = startX
+            y = startY.coerceAtLeast(0)
         }
+        windowParams = params
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -352,6 +400,7 @@ class OverlayService : Service() {
                 text = option.text + "  (" +
                     (if (option.delta >= 0) "+" else "") + option.delta + ")"
                 textSize = 15f
+                maxLines = 3
                 isAllCaps = false
                 setOnClickListener { choose(option) }
             })
