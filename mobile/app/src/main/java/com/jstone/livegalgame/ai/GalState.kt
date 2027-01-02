@@ -128,7 +128,28 @@ object GalSettings {
 
     fun clearEmbedding(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .remove("speaker_embedding").apply()
+            .remove("speaker_embedding")
+            .remove("speaker_last_similarity").apply()
+    }
+
+    /** 声纹判定阈值：默认标准 0.55，宽松 0.45，严格 0.65，可滑杆细调。 */
+    fun speakerThreshold(context: Context): Float =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat("speaker_threshold", 0.55f).coerceIn(0.35f, 0.75f)
+
+    fun saveSpeakerThreshold(context: Context, threshold: Float) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat("speaker_threshold", threshold.coerceIn(0.35f, 0.75f)).apply()
+    }
+
+    /** 上次整句识别与本人声纹的相似度；没识别过返回 -1。 */
+    fun lastSimilarity(context: Context): Float =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat("speaker_last_similarity", -1f)
+
+    fun saveLastSimilarity(context: Context, similarity: Double) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat("speaker_last_similarity", similarity.toFloat()).apply()
     }
 }
 
@@ -176,10 +197,17 @@ object GalState {
         }
         val mine = GalSettings.loadEmbedding(context)
         if (mine != null && audio != null && audio.size >= 16000) {
-            val label = runCatching {
-                SpeechExtras.speakerLabel(context, mine, audio)
+            val similarity = runCatching {
+                SpeechExtras.similarity(context, mine, audio)
             }.getOrNull()
-            if (label != null) result = "【$label】$result"
+            if (similarity != null) {
+                // 存下来给设置页看，方便对照阈值调宽松/严格
+                GalSettings.saveLastSimilarity(context, similarity)
+                val label =
+                    if (similarity >= GalSettings.speakerThreshold(context)) "我"
+                    else "对方"
+                result = "【$label】$result"
+            }
         }
         return result
     }
