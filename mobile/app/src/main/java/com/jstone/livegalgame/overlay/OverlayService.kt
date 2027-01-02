@@ -6,7 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.res.Configuration
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
@@ -51,6 +56,9 @@ class OverlayService : Service() {
     private var optionsBox: LinearLayout? = null
     private var engine: AsrEngine? = null
     private var analyzing = false
+    // 已显示过的选项键：流式重渲染时只给新到的一条做错峰淡入
+    private val renderedOptionKeys = mutableSetOf<String>()
+    private var waitingAnimator: ObjectAnimator? = null
     private var pending = false
     private var partialJob: Job? = null
     private var lastPartial = ""
@@ -66,10 +74,15 @@ class OverlayService : Service() {
         // Agent 回填选项是异步的：轮询状态变化刷新悬浮窗
         scope.launch {
             var lastOptions = GalState.options.value
+            var lastWaiting = analyzing || GalState.agentWaiting.value
             while (true) {
                 delay(800)
-                if (GalState.options.value !== lastOptions) {
+                val waiting = analyzing || GalState.agentWaiting.value
+                if (GalState.options.value !== lastOptions ||
+                    waiting != lastWaiting
+                ) {
                     lastOptions = GalState.options.value
+                    lastWaiting = waiting
                     renderOptions()
                     renderCaption()
                 }
@@ -201,7 +214,9 @@ class OverlayService : Service() {
                 contextSentences.takeLast(10),
                 (GalState.affection.value * 100).roundToInt()
             )
-            GalState.error.value = "等绑定的 Agent 回选项…"
+            GalState.options.value = emptyList()
+            GalState.error.value = null
+            renderOptions()
             renderCaption()
             return
         }
@@ -212,11 +227,25 @@ class OverlayService : Service() {
             return
         }
         analyzing = true
+        GalState.options.value = emptyList()
+        GalState.error.value = null
+        renderOptions()
         scope.launch {
             try {
                 val options = AiAnalyzer.analyze(
                     config, contextSentences,
-                    (GalState.affection.value * 100).roundToInt()
+                    (GalState.affection.value * 100).roundToInt(),
+                    onPartialOptions = { partial ->
+                        // 流式先到先显示（回调在 IO 线程，切回主线程渲染）
+                        scope.launch {
+                            if (GalSettings.analysisMode(applicationContext) !=
+                                "agent"
+                            ) {
+                                GalState.options.value = partial
+                                renderOptions()
+                            }
+                        }
+                    }
                 )
                 // 期间切到 Agent 方案了，这批 API 选项作废，不与 Agent 抢
                 if (GalSettings.analysisMode(applicationContext) != "agent") {
@@ -241,6 +270,7 @@ class OverlayService : Service() {
     private fun choose(option: AiOption) {
         GalState.affection.value =
             (GalState.affection.value + option.delta / 100f).coerceIn(0f, 1f)
+        GalState.floatAffection(option.delta)
         GalState.sentences.add("▶ " + option.text)
         GalState.options.value = emptyList()
         renderOptions()
@@ -392,22 +422,88 @@ class OverlayService : Service() {
         }
     }
 
+    private fun tagColor(tag: String): Int = when {
+        tag.contains("温柔") -> Color.rgb(255, 143, 171)
+        tag.contains("幽默") -> Color.rgb(255, 200, 87)
+        tag.contains("调皮") -> Color.rgb(199, 146, 234)
+        tag.contains("直接") -> Color.rgb(0, 229, 255)
+        tag.contains("认真") -> Color.rgb(123, 196, 127)
+        else -> Color.rgb(159, 179, 200)
+    }
+
     private fun renderOptions() {
         val box = optionsBox ?: return
+        waitingAnimator?.cancel()
+        waitingAnimator = null
         box.removeAllViews()
-        GalState.options.value.forEach { option ->
+        val options = GalState.options.value
+        if (options.isEmpty()) renderedOptionKeys.clear()
+        options.forEachIndexed { index, option ->
             box.addView(Button(this).apply {
-                text = option.text + "  (" +
+                // 情感标签在选项前、按标签染色；无 tag 不显示
+                val tagPart = if (option.tag.isNotBlank()) {
+                    "【" + option.tag + "】"
+                } else {
+                    ""
+                }
+                val full = tagPart + option.text + "  (" +
                     (if (option.delta >= 0) "+" else "") + option.delta + ")"
+                text = if (tagPart.isEmpty()) {
+                    full
+                } else {
+                    SpannableString(full).apply {
+                        setSpan(
+                            ForegroundColorSpan(tagColor(option.tag)),
+                            0, tagPart.length,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        )
+                    }
+                }
                 textSize = 15f
                 maxLines = 3
                 isAllCaps = false
                 setOnClickListener { choose(option) }
+                // 逐条错峰淡入：整批到达一条条出现，流式只新到的一条淡入
+                val optionKey = option.text + "|" + option.delta + "|" +
+                    option.tag
+                if (renderedOptionKeys.add(optionKey)) {
+                    alpha = 0f
+                    translationY = dp(12).toFloat()
+                    animate().alpha(1f).translationY(0f)
+                        .setStartDelay(index * 150L)
+                        .setDuration(320)
+                        .start()
+                }
             })
+        }
+        // 呼吸式等待提示：等待期间选项栏不干等
+        if (analyzing || GalState.agentWaiting.value) {
+            val waitingView = TextView(this).apply {
+                text = when {
+                    options.isNotEmpty() -> "▸ 还在想…"
+                    GalState.agentWaiting.value -> "▸ 等 Agent 回选项…"
+                    else -> "▸ 正在想回复…"
+                }
+                setTextColor(Color.rgb(0, 229, 255))
+                textSize = if (options.isEmpty()) 15f else 13f
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                alpha = 0.35f
+            }
+            box.addView(waitingView)
+            waitingAnimator = ObjectAnimator.ofFloat(
+                waitingView, "alpha", 0.35f, 1f
+            ).apply {
+                duration = 900
+                repeatMode = ValueAnimator.REVERSE
+                repeatCount = ValueAnimator.INFINITE
+                start()
+            }
         }
     }
 
     private fun removeWindow() {
+        waitingAnimator?.cancel()
+        waitingAnimator = null
         rootView?.let { view ->
             runCatching { windowManager?.removeView(view) }
         }
