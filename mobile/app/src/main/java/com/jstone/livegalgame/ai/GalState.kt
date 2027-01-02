@@ -152,6 +152,15 @@ object GalSettings {
             .putFloat("speaker_last_similarity", similarity.toFloat()).apply()
     }
 
+    fun permissionGuideDone(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean("permission_guide_done", false)
+
+    fun savePermissionGuideDone(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("permission_guide_done", true).apply()
+    }
+
     fun espConfig(context: Context): EspConfig {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return EspConfig(
