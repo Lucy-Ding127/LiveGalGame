@@ -47,36 +47,11 @@ class MainActivity : ComponentActivity() {
 
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        val permissionsToRequest = arrayOf(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-        )
-
-        val notGrantedPermissions = permissionsToRequest.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-
-        if (notGrantedPermissions.isNotEmpty()) {
-            requestMultiplePermissionsLauncher.launch(notGrantedPermissions.toTypedArray())
-        } else {
-            permissionsGranted = permissionsToRequest.associateWith { true }
-        }
-
+        // 权限不在这里自动弹：首次启动由引导页逐项说明用途再授予，
+        // 没授权时主界面照常打开，引导页盖在上面（可跳过、设置里可重开）
         setContent {
             LiveGG1Theme {
-                val allPermissionsGranted = permissionsGranted.all { it.value }
-                if (allPermissionsGranted) {
-                    // 已取消关键词触发器方案：不再有触发弹窗打断，
-                    // 相机与语音识别常驻监听，AI 听到句子就给选项
-                    CameraScreen(cameraExecutor = cameraExecutor)
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("Camera and/or Audio permission denied. Please grant permissions to use the app.")
-                    }
-                }
+                CameraScreen(cameraExecutor = cameraExecutor)
             }
         }
     }
