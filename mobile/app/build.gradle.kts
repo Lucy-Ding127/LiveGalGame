@@ -67,6 +67,10 @@ android {
             excludes += listOf("sherpa-onnx/native/**")
         }
     }
+    // 年龄模型要以未压缩方式打包，TFLite 才能 mmap 加载
+    androidResources {
+        noCompress += "tflite"
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
@@ -95,6 +99,12 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+
+    // 人物检测框：ML Kit 姿态（骨骼）+ 人脸（脸框），模型打包进 APK 离线可用
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    // 年龄估算 TFLite 运行时（模型 CI 下载，不进仓库）
+    implementation("org.tensorflow:tensorflow-lite:2.14.0")
 
     // 内置离线语音识别 sherpa-onnx
     implementation("com.github.k2-fsa:sherpa-onnx:v1.13.8") {
