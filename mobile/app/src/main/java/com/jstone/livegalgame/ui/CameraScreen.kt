@@ -2838,7 +2838,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                                 conn.readTimeout = 4000
                                 conn.setRequestProperty(
                                     "User-Agent",
-                                    "LiveGalGame/1.11.4 (Android; personal minimap)"
+                                    "LiveGalGame/1.11.5 (Android; personal minimap)"
                                 )
                                 conn.inputStream.use { it.readBytes() }
                             }.getOrNull()
@@ -3370,18 +3370,20 @@ private fun MapCompassOverlay(modifier: Modifier = Modifier) {
 }
 
 /**
- * 人物识别框绘制：赛博朋克2077 扫描风。标志黄 #FCEE0A + 黑，
- * 准星角标、框内扫描线纹理、横线扫过、短暂 glitch 切片、
- * 目标信息小面板（黄头黑字名称 + 数据行）细线连框，
- * 「目标锁定 TARGET LOCKED」标签。原有数据全保留：
- * 名称/距离/年龄/身高/身高差/方位/可信度/自定义字段/骨骼/好感条。
+ * 人物识别框绘制：钢铁侠智能眼镜（EDITH/JARVIS）全息分析风。
+ * 全息青蓝细线框 + 同心刻度圆环准星环绕目标（主目标外环缓慢
+ * 旋转、中环弧段反向转）、扫描光圈脉冲扩散、目标旁悬浮半透明
+ * 数据面板逐行打字机出现、细连接线、右上角系统状态小字
+ * （面部识别中…/分析完成）、屏幕四角全息取景框。原有数据全
+ * 保留：名称/距离/年龄/身高/身高差/方位/可信度/自定义字段/
+ * 骨骼/好感条（全息青蓝）。多人以青蓝深浅区分，主目标最亮。
  */
 @Composable
 private fun EspOverlay(affectionLevel: Float) {
     val persons = GalState.espPersons.value
     val config = GalState.espConfig.value
     val imageAspect = GalState.espImageAspect.value
-    // 扫描/glitch 动画时钟：只在识别开着且有人时推进（50ms 一帧）
+    // 动画时钟：只在识别开着且有人时推进（50ms 一帧）
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -3397,10 +3399,54 @@ private fun EspOverlay(affectionLevel: Float) {
     val density = LocalDensity.current
     val fontPx = with(density) { config.fontSize.sp.toPx() }
     val nowMs = tick * 50L
-    // 赛博朋克2077 配色：主目标标志黄，其余青/红/绿区分多人
+    // 每人数据行（面板打字机与状态判定共用）
+    val prepared = persons.map { person ->
+        person to buildList {
+            person.distanceM?.let {
+                add("距离" to String.format("%.1f M", it))
+            }
+            person.ageYears?.let { add("年龄" to "约${it}岁 · 估算") }
+            person.heightCm?.let {
+                add(
+                    "身高" to "约${it.toInt()}CM · " +
+                        person.heightMethod.ifBlank { "估算" }
+                )
+            }
+            person.heightDiffCm?.let {
+                add(
+                    "身高差" to (if (it >= 0) "比你高" else "比你矮") +
+                        "${kotlin.math.abs(it).toInt()}CM"
+                )
+            }
+            person.bearingDeg?.let { add("方位" to "${it.toInt()}°") }
+            add("可信度" to person.confidence)
+            person.fields.forEach { field ->
+                val sep = field.indexOfFirst { it == '：' || it == ':' }
+                if (sep > 0) {
+                    add(
+                        field.substring(0, sep).trim() to
+                            field.substring(sep + 1).trim()
+                    )
+                } else {
+                    add("" to field)
+                }
+            }
+        }
+    }
+    // 打字机起点：按「序号+名称」记首次出现，换人重播、消失清掉
+    val seenAt = remember { mutableMapOf<String, Long>() }
+    val keys = prepared.mapIndexed { i, (person, _) -> "$i:${person.name}" }
+    keys.forEach { key -> if (key !in seenAt) seenAt[key] = nowMs }
+    seenAt.keys.retainAll(keys.toSet())
+    fun elapsedOf(index: Int): Long =
+        nowMs - (seenAt[keys[index]] ?: nowMs)
+    fun revealDone(index: Int, rowCount: Int): Boolean =
+        elapsedOf(index) > 350L + rowCount * 280L + 500L
+    val allDone = prepared.indices.all { revealDone(it, prepared[it].second.size) }
+    // 全息青蓝配色：主目标最亮，其余蓝/青绿/淡紫区分多人
     val colors = listOf(
-        Color(0xFFFCEE0A), Color(0xFF00F0FF),
-        Color(0xFFFF003C), Color(0xFF00FF9D)
+        Color(0xFF7FE7FF), Color(0xFF3FA9F5),
+        Color(0xFF2EE6C8), Color(0xFF9D8CFF)
     )
     Canvas(modifier = Modifier.fillMaxSize().zIndex(2.5f)) {
         val viewAspect = size.width / size.height
@@ -3429,132 +3475,210 @@ private fun EspOverlay(affectionLevel: Float) {
             }
             return trimmed + "…"
         }
-        persons.forEachIndexed { index, person ->
+        fun holoPaint(
+            sizePx: Float, argb: Int, bold: Boolean = false
+        ): android.graphics.Paint = android.graphics.Paint().apply {
+            isAntiAlias = true
+            textSize = sizePx
+            typeface = if (bold) {
+                android.graphics.Typeface.create(
+                    android.graphics.Typeface.MONOSPACE,
+                    android.graphics.Typeface.BOLD
+                )
+            } else {
+                android.graphics.Typeface.MONOSPACE
+            }
+            color = argb
+            setShadowLayer(3f, 0f, 0f, android.graphics.Color.argb(160, 0, 60, 90))
+        }
+        val holo = Color(0xFF7FE7FF)
+        // 屏幕四角全息取景框（眼镜 HUD 感，极淡细线）
+        val frameInset = 10f * density.density
+        val frameLen = 26f * density.density
+        val frameColor = holo.copy(alpha = 0.35f)
+        listOf(
+            Offset(frameInset, frameInset) to listOf(1f to 0f, 0f to 1f),
+            Offset(size.width - frameInset, frameInset) to
+                listOf(-1f to 0f, 0f to 1f),
+            Offset(frameInset, size.height - frameInset) to
+                listOf(1f to 0f, 0f to -1f),
+            Offset(size.width - frameInset, size.height - frameInset) to
+                listOf(-1f to 0f, 0f to -1f)
+        ).forEach { (origin, dirs) ->
+            dirs.forEach { (dx, dy) ->
+                drawLine(
+                    frameColor, origin,
+                    Offset(origin.x + dx * frameLen, origin.y + dy * frameLen),
+                    strokeWidth = density.density
+                )
+            }
+        }
+        // 右上角系统状态小字：识别中闪烁点 / 分析完成
+        val statusPaint = holoPaint(
+            fontPx * 0.72f, android.graphics.Color.rgb(127, 231, 255)
+        ).apply { textAlign = android.graphics.Paint.Align.RIGHT }
+        val blink = (nowMs / 500L) % 2L == 0L
+        val sysText = if (allDone) {
+            "EDITH · 分析完成 ANALYSIS COMPLETE · 目标×${persons.size}"
+        } else {
+            "EDITH · 面部识别中${if (blink) "…" else "  "} · 目标×${persons.size}"
+        }
+        drawContext.canvas.nativeCanvas.drawText(
+            sysText, size.width - frameInset - 4f * density.density,
+            frameInset + fontPx * 0.85f, statusPaint
+        )
+        prepared.forEachIndexed { index, (person, rows) ->
             val color = if (person.isPrimary) {
                 colors[0]
             } else {
                 colors[1 + (person.colorIndex % 3)]
             }
+            val argb = android.graphics.Color.rgb(
+                (color.red * 255).toInt(),
+                (color.green * 255).toInt(),
+                (color.blue * 255).toInt()
+            )
             val left = mapX(person.left)
             val right = mapX(person.right)
             val top = mapY(person.top)
             val bottom = mapY(person.bottom)
             val boxW = right - left
             val boxH = bottom - top
-            val corner = minOf(boxW, boxH) * 0.18f
-            val stroke = config.lineWidth * density.density
-            // glitch 窗口：每约 2.8 秒闪 120ms，偏移由周期号定（不抖帧）
-            val cycle = (nowMs + index * 700L) / 2800L
-            val phase = (nowMs + index * 700L) % 2800L
-            val glitching = phase < 120L
-            val glitchDx = if (glitching) {
-                (((cycle * 37 + index * 13) % 7) - 3).toFloat() *
+            val midX = (left + right) / 2
+            val midY = (top + bottom) / 2
+            val stroke = (config.lineWidth * density.density)
+                .coerceAtMost(2.2f * density.density)
+            val elapsed = elapsedOf(index)
+            val done = revealDone(index, rows.size)
+            // 淡整框 + 外扩细角标（全息线框，不厚重）
+            drawRect(
+                color.copy(alpha = 0.18f), Offset(left, top),
+                Size(boxW, boxH),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
                     density.density
-            } else {
-                0f
-            }
-            // 框内扫描线纹理（淡横线）
-            var textureY = top + 7f * density.density
-            while (textureY < bottom) {
-                drawLine(
-                    color.copy(alpha = 0.05f),
-                    Offset(left, textureY), Offset(right, textureY),
-                    strokeWidth = density.density
                 )
-                textureY += 7f * density.density
+            )
+            val gap = 5f * density.density
+            val corner = minOf(boxW, boxH) * 0.16f
+            listOf(
+                Offset(left - gap, top - gap) to listOf(1f to 0f, 0f to 1f),
+                Offset(right + gap, top - gap) to listOf(-1f to 0f, 0f to 1f),
+                Offset(left - gap, bottom + gap) to listOf(1f to 0f, 0f to -1f),
+                Offset(right + gap, bottom + gap) to
+                    listOf(-1f to 0f, 0f to -1f)
+            ).forEach { (origin, dirs) ->
+                dirs.forEach { (dx, dy) ->
+                    drawLine(
+                        color.copy(alpha = 0.9f), origin,
+                        Offset(origin.x + dx * corner, origin.y + dy * corner),
+                        strokeWidth = stroke
+                    )
+                }
             }
-            // 扫描横线扫过：1.6 秒一轮自上而下，亮线带渐变尾
-            val sweep = ((nowMs + index * 400L) % 1600L) / 1600f
+            // 框内扫描横线轻扫（带渐变尾，2 秒一轮）
+            val sweep = ((nowMs + index * 500L) % 2000L) / 2000f
             val sweepY = top + boxH * sweep
-            val tailH = 28f * density.density
+            val tailH = 34f * density.density
             drawRect(
                 Brush.verticalGradient(
-                    listOf(Color.Transparent, color.copy(alpha = 0.20f)),
+                    listOf(Color.Transparent, color.copy(alpha = 0.12f)),
                     startY = sweepY - tailH, endY = sweepY
                 ),
                 Offset(left, maxOf(top, sweepY - tailH)),
                 Size(boxW, sweepY - maxOf(top, sweepY - tailH))
             )
             drawLine(
-                color.copy(alpha = 0.9f),
+                color.copy(alpha = 0.55f),
                 Offset(left, sweepY), Offset(right, sweepY),
-                strokeWidth = 1.5f * density.density
+                strokeWidth = density.density
             )
-            // glitch 切片：红/青错位横条
-            if (glitching) {
-                for (s in 0..2) {
-                    val sliceY = top + boxH *
-                        (((cycle * 53 + s * 97) % 100) / 100f)
-                    drawRect(
-                        (if (s % 2 == 0) {
-                            Color(0xFFFF003C)
-                        } else {
-                            Color(0xFF00F0FF)
-                        }).copy(alpha = 0.45f),
-                        Offset(left + glitchDx * (s + 1), sliceY),
-                        Size(boxW, 2f * density.density)
+            // 同心刻度圆环准星：环绕头部/上身，主目标缓慢旋转
+            val ringCenter = Offset(midX, top + boxH * 0.30f)
+            val ringR = maxOf(
+                minOf(boxW * 0.44f, boxH * 0.32f),
+                20f * density.density
+            ) * if (person.isPrimary) 1f else 0.82f
+            val ringAlpha = if (person.isPrimary) 0.95f else 0.7f
+            // 扫描光圈脉冲扩散（两圈错相）
+            for (pulse in 0..1) {
+                val phase = ((nowMs + index * 600L + pulse * 1200L) % 2400L) /
+                    2400f
+                drawCircle(
+                    color.copy(alpha = (1f - phase) * 0.30f * ringAlpha),
+                    ringR * (0.55f + phase * 1.35f), ringCenter,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        density.density
                     )
-                }
+                )
             }
-            // 淡整框 + 准星角标（黑衬底衬出黄角）
-            drawRect(
-                color.copy(alpha = 0.25f), Offset(left, top),
-                Size(boxW, boxH),
+            // 外环刻度（每 15° 一格、90° 长格），主目标缓慢旋转
+            val rot = if (person.isPrimary) nowMs / 90f else index * 30f
+            for (deg in 0 until 360 step 15) {
+                val rad = Math.toRadians((deg + rot).toDouble())
+                val long = deg % 90 == 0
+                val inner = ringR * if (long) 0.92f else 0.96f
+                drawLine(
+                    color.copy(alpha = ringAlpha * if (long) 0.95f else 0.55f),
+                    Offset(
+                        ringCenter.x + (cos(rad) * inner).toFloat(),
+                        ringCenter.y + (sin(rad) * inner).toFloat()
+                    ),
+                    Offset(
+                        ringCenter.x + (cos(rad) * ringR).toFloat(),
+                        ringCenter.y + (sin(rad) * ringR).toFloat()
+                    ),
+                    strokeWidth = stroke
+                )
+            }
+            drawCircle(
+                color.copy(alpha = ringAlpha * 0.5f), ringR, ringCenter,
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
                     density.density
                 )
             )
-            val corners = listOf(
-                Offset(left, top) to listOf(1f to 0f, 0f to 1f),
-                Offset(right, top) to listOf(-1f to 0f, 0f to 1f),
-                Offset(left, bottom) to listOf(1f to 0f, 0f to -1f),
-                Offset(right, bottom) to listOf(-1f to 0f, 0f to -1f)
+            // 中环弧段（反向缓转）
+            val arcR = ringR * 0.80f
+            val arcRot = if (person.isPrimary) -nowMs / 140f else -index * 45f
+            for (seg in 0..2) {
+                drawArc(
+                    color = color.copy(alpha = ringAlpha * 0.85f),
+                    startAngle = arcRot + seg * 120f,
+                    sweepAngle = 72f,
+                    useCenter = false,
+                    topLeft = Offset(ringCenter.x - arcR, ringCenter.y - arcR),
+                    size = Size(arcR * 2, arcR * 2),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+                )
+            }
+            // 内环 + 十字准星线 + 中心点
+            drawCircle(
+                color.copy(alpha = ringAlpha * 0.75f), ringR * 0.58f,
+                ringCenter,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    density.density
+                )
             )
-            for ((passColor, passStroke) in listOf(
-                Color.Black.copy(alpha = 0.7f) to stroke * 2.2f,
-                color to stroke
-            )) {
-                corners.forEach { (origin, dirs) ->
-                    dirs.forEach { (dx, dy) ->
-                        drawLine(
-                            passColor,
-                            Offset(origin.x + glitchDx, origin.y),
-                            Offset(
-                                origin.x + glitchDx + dx * corner,
-                                origin.y + dy * corner
-                            ),
-                            strokeWidth = passStroke
-                        )
-                    }
+            val crossIn = ringR * 0.18f
+            val crossOut = ringR * 0.52f
+            listOf(1f to 0f, -1f to 0f, 0f to 1f, 0f to -1f)
+                .forEach { (dx, dy) ->
+                    drawLine(
+                        color.copy(alpha = ringAlpha * 0.8f),
+                        Offset(
+                            ringCenter.x + dx * crossIn,
+                            ringCenter.y + dy * crossIn
+                        ),
+                        Offset(
+                            ringCenter.x + dx * crossOut,
+                            ringCenter.y + dy * crossOut
+                        ),
+                        strokeWidth = density.density
+                    )
                 }
-            }
-            // 四边中点准星刻度
-            val tickLen = 8f * density.density
-            val midX = (left + right) / 2
-            val midY = (top + bottom) / 2
-            drawLine(color, Offset(midX, top - tickLen / 2),
-                Offset(midX, top + tickLen / 2), strokeWidth = stroke)
-            drawLine(color, Offset(midX, bottom - tickLen / 2),
-                Offset(midX, bottom + tickLen / 2), strokeWidth = stroke)
-            drawLine(color, Offset(left - tickLen / 2, midY),
-                Offset(left + tickLen / 2, midY), strokeWidth = stroke)
-            drawLine(color, Offset(right - tickLen / 2, midY),
-                Offset(right + tickLen / 2, midY), strokeWidth = stroke)
-            // 中心准星菱形
-            val diamondR = 6f * density.density
-            val diamond = androidx.compose.ui.graphics.Path().apply {
-                moveTo(midX, midY - diamondR)
-                lineTo(midX + diamondR, midY)
-                lineTo(midX, midY + diamondR)
-                lineTo(midX - diamondR, midY)
-                close()
-            }
-            drawPath(
-                diamond, color.copy(alpha = 0.85f),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+            drawCircle(
+                color.copy(alpha = ringAlpha), stroke * 1.1f, ringCenter
             )
-            drawCircle(color, stroke * 0.9f, Offset(midX, midY))
-            // 骨骼线（菱形关节节点）
+            // 骨骼线（细线 + 小圆环关节）
             if (config.skeleton && person.landmarks.isNotEmpty()) {
                 val byType = person.landmarks.associateBy { it.first }
                 com.jstone.livegalgame.ai.PersonAnalyzer.SKELETON_PAIRS
@@ -3563,150 +3687,88 @@ private fun EspOverlay(affectionLevel: Float) {
                         val pb = byType[b]
                         if (pa != null && pb != null) {
                             drawLine(
-                                color.copy(alpha = 0.75f),
+                                color.copy(alpha = 0.55f),
                                 Offset(mapX(pa.second), mapY(pa.third)),
                                 Offset(mapX(pb.second), mapY(pb.third)),
-                                strokeWidth = stroke * 0.8f
+                                strokeWidth = density.density
                             )
                         }
                     }
                 person.landmarks.forEach { (_, x, y) ->
-                    val cx = mapX(x)
-                    val cy = mapY(y)
-                    val r = stroke * 1.6f
-                    val joint = androidx.compose.ui.graphics.Path().apply {
-                        moveTo(cx, cy - r)
-                        lineTo(cx + r, cy)
-                        lineTo(cx, cy + r)
-                        lineTo(cx - r, cy)
-                        close()
-                    }
-                    drawPath(joint, color)
+                    drawCircle(
+                        color.copy(alpha = 0.9f), stroke * 1.7f,
+                        Offset(mapX(x), mapY(y)),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            density.density
+                        )
+                    )
                 }
             }
-            // 侧边好感度条（主人物）：黑底黄填充、分段刻度
+            // 侧边好感度条（主人物）：全息青蓝细条、分段刻度、百分比
             if (person.isPrimary) {
-                val barX = right + 8f * density.density
-                val barW = 6f * density.density
+                val barX = right + 10f * density.density
+                val barW = 5f * density.density
                 drawRect(
-                    Color.Black.copy(alpha = 0.65f),
+                    Color(0xFF04121E).copy(alpha = 0.45f),
                     Offset(barX, top), Size(barW, boxH)
                 )
                 val fillH = boxH * affectionLevel.coerceIn(0f, 1f)
                 drawRect(
-                    Color(0xFFFCEE0A),
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFBFF3FF), Color(0xFF2FB9F0)),
+                        startY = bottom - fillH, endY = bottom
+                    ),
                     Offset(barX, bottom - fillH), Size(barW, fillH)
                 )
                 for (seg in 1..9) {
                     val segY = top + boxH * seg / 10f
                     drawLine(
-                        Color.Black.copy(alpha = 0.8f),
+                        Color(0xFF04121E).copy(alpha = 0.7f),
                         Offset(barX, segY), Offset(barX + barW, segY),
                         strokeWidth = density.density
                     )
                 }
                 drawRect(
-                    Color(0xFFFCEE0A).copy(alpha = 0.7f),
+                    holo.copy(alpha = 0.75f),
                     Offset(barX, top), Size(barW, boxH),
                     style = androidx.compose.ui.graphics.drawscope.Stroke(
                         density.density
                     )
                 )
-            }
-            // 左上角标签：主目标黄底黑字「目标锁定」，其余黑底彩字「扫描中」
-            val chipPaint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                textSize = fontPx * 0.72f
-                typeface = android.graphics.Typeface.create(
-                    android.graphics.Typeface.MONOSPACE,
-                    android.graphics.Typeface.BOLD
+                val pctPaint = holoPaint(fontPx * 0.66f, argb)
+                drawContext.canvas.nativeCanvas.drawText(
+                    "好感${(affectionLevel.coerceIn(0f, 1f) * 100).toInt()}%",
+                    barX - 2f * density.density,
+                    bottom + fontPx * 1.05f, pctPaint
                 )
             }
-            val chipText = if (person.isPrimary) {
-                "◤ 目标锁定 TARGET LOCKED"
+            // 框上方状态小字（无底色，全息字 + 细下划线）
+            val chipPaint = holoPaint(fontPx * 0.72f, argb)
+            val chipText = if (done) {
+                "◈ 分析完成"
             } else {
-                "◤ 扫描中 SCANNING"
+                "◈ 面部识别中${if (blink) "…" else ""}"
             }
-            val chipPad = 6f * density.density
-            val chipW = chipPaint.measureText(chipText) + chipPad * 2
-            val chipH = fontPx * 1.2f
-            val chipX = (left + glitchDx).coerceIn(
+            val chipW = chipPaint.measureText(chipText)
+            val chipX = left.coerceIn(
                 4f * density.density,
                 maxOf(4f * density.density, size.width - chipW - 4f)
             )
-            var chipY = top - chipH - 4f * density.density
-            if (chipY < 4f * density.density) chipY = top + 4f * density.density
-            if (person.isPrimary) {
-                drawRect(color, Offset(chipX, chipY), Size(chipW, chipH))
-                chipPaint.color = android.graphics.Color.BLACK
-            } else {
-                drawRect(
-                    Color.Black.copy(alpha = 0.8f),
-                    Offset(chipX, chipY), Size(chipW, chipH)
-                )
-                drawRect(
-                    color.copy(alpha = 0.8f), Offset(chipX, chipY),
-                    Size(chipW, chipH),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(
-                        density.density
-                    )
-                )
-                chipPaint.color = android.graphics.Color.rgb(
-                    (color.red * 255).toInt(),
-                    (color.green * 255).toInt(),
-                    (color.blue * 255).toInt()
-                )
-            }
+            var chipBaseline = top - gap - 6f * density.density
+            if (chipBaseline < fontPx) chipBaseline = top + fontPx * 1.1f
             drawContext.canvas.nativeCanvas.drawText(
-                chipText, chipX + chipPad, chipY + chipH * 0.74f, chipPaint
+                chipText, chipX, chipBaseline, chipPaint
             )
-            // 目标信息面板：黄头黑字名称 + 数据行，细线连框
-            val rows = buildList {
-                person.distanceM?.let {
-                    add("距离" to String.format("%.1f M", it))
-                }
-                person.ageYears?.let { add("年龄" to "约${it}岁 · 估算") }
-                person.heightCm?.let {
-                    add(
-                        "身高" to "约${it.toInt()}CM · " +
-                            person.heightMethod.ifBlank { "估算" }
-                    )
-                }
-                person.heightDiffCm?.let {
-                    add(
-                        "身高差" to (if (it >= 0) "比你高" else "比你矮") +
-                            "${kotlin.math.abs(it).toInt()}CM"
-                    )
-                }
-                person.bearingDeg?.let { add("方位" to "${it.toInt()}°") }
-                add("可信度" to person.confidence)
-                person.fields.forEach { field ->
-                    val sep = field.indexOfFirst { it == '：' || it == ':' }
-                    if (sep > 0) {
-                        add(
-                            field.substring(0, sep).trim() to
-                                field.substring(sep + 1).trim()
-                        )
-                    } else {
-                        add("" to field)
-                    }
-                }
-            }
-            val namePaint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                textSize = fontPx * 1.05f
-                typeface = android.graphics.Typeface.create(
-                    android.graphics.Typeface.MONOSPACE,
-                    android.graphics.Typeface.BOLD
-                )
-                setColor(android.graphics.Color.BLACK)
-            }
-            val rowPaint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                textSize = fontPx * 0.85f
-                typeface = android.graphics.Typeface.MONOSPACE
-            }
-            val pad = 8f * density.density
+            drawLine(
+                color.copy(alpha = 0.6f),
+                Offset(chipX, chipBaseline + 3f * density.density),
+                Offset(chipX + chipW, chipBaseline + 3f * density.density),
+                strokeWidth = density.density
+            )
+            // 悬浮数据面板：半透明深蓝底、青细边、逐行打字机
+            val namePaint = holoPaint(fontPx * 1.05f, argb, bold = true)
+            val rowPaint = holoPaint(fontPx * 0.85f, argb)
+            val pad = 9f * density.density
             val labelGap = 8f * density.density
             val labelW = rows.maxOfOrNull {
                 if (it.first.isEmpty()) 0f else rowPaint.measureText(it.first)
@@ -3714,16 +3776,17 @@ private fun EspOverlay(affectionLevel: Float) {
             val valueW = rows.maxOfOrNull { rowPaint.measureText(it.second) }
                 ?: 0f
             val panelW = maxOf(
-                namePaint.measureText(person.name) + pad * 2,
+                namePaint.measureText(person.name) + pad * 2 +
+                    fontPx * 3.2f,
                 pad * 2 + labelW + labelGap + valueW
             ).coerceAtMost(size.width * 0.62f)
-            val headerH = fontPx * 1.55f
-            val rowH = fontPx * 1.3f
-            val panelH = headerH + rows.size * rowH + pad * 0.8f
+            val headerH = fontPx * 1.6f
+            val rowH = fontPx * 1.32f
+            val panelH = headerH + rows.size * rowH + pad * 0.9f
             val gapX = if (person.isPrimary) {
-                20f * density.density
+                24f * density.density
             } else {
-                14f * density.density
+                16f * density.density
             }
             var panelX = right + gapX
             if (panelX + panelW > size.width - 4f * density.density) {
@@ -3737,99 +3800,136 @@ private fun EspOverlay(affectionLevel: Float) {
                 4f * density.density,
                 maxOf(4f * density.density, size.height - panelH - 4f)
             )
-            val px = panelX + glitchDx
-            // 连接线：框角节点 -> 面板边缘（折线）
-            val anchorX = if (panelX >= right) right else left
-            val anchorY = top + corner
-            val edgeX = if (panelX >= right) px else px + panelW
+            // 连接线：圆环边缘节点 -> 面板边缘（细折线）
+            val anchorX = if (panelX >= right) {
+                ringCenter.x + ringR
+            } else {
+                ringCenter.x - ringR
+            }
+            val anchorY = ringCenter.y
+            val edgeX = if (panelX >= right) panelX else panelX + panelW
             val edgeY = panelY + headerH / 2
             val elbowX = (anchorX + edgeX) / 2
             drawLine(
-                color.copy(alpha = 0.85f), Offset(anchorX, anchorY),
+                color.copy(alpha = 0.75f), Offset(anchorX, anchorY),
                 Offset(elbowX, anchorY), strokeWidth = density.density
             )
             drawLine(
-                color.copy(alpha = 0.85f), Offset(elbowX, anchorY),
+                color.copy(alpha = 0.75f), Offset(elbowX, anchorY),
                 Offset(edgeX, edgeY), strokeWidth = density.density
             )
-            drawCircle(color, 3f * density.density, Offset(anchorX, anchorY))
-            drawCircle(Color.Black, 1.5f * density.density,
-                Offset(anchorX, anchorY))
-            // 面板体：黑半透明、切右下角、彩色细边；glitch 时红/青错边
-            val cut = 10f * density.density
-            val panelPath = androidx.compose.ui.graphics.Path().apply {
-                moveTo(px, panelY)
-                lineTo(px + panelW, panelY)
-                lineTo(px + panelW, panelY + panelH - cut)
-                lineTo(px + panelW - cut, panelY + panelH)
-                lineTo(px, panelY + panelH)
-                close()
-            }
-            drawPath(panelPath, Color.Black.copy(alpha = 0.8f))
-            if (glitching) {
-                drawRect(
-                    Color(0xFFFF003C).copy(alpha = 0.6f),
-                    Offset(px - 2f * density.density, panelY),
-                    Size(2f * density.density, panelH)
-                )
-                drawRect(
-                    Color(0xFF00F0FF).copy(alpha = 0.6f),
-                    Offset(px + panelW, panelY),
-                    Size(2f * density.density, panelH)
-                )
-            }
-            drawPath(
-                panelPath, color.copy(alpha = 0.9f),
+            drawCircle(
+                color, 3f * density.density, Offset(anchorX, anchorY),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    1.2f * density.density
+                    density.density
                 )
             )
-            // 黄头：名称黑字 + 右侧状态小字
-            drawRect(color, Offset(px, panelY), Size(panelW, headerH))
+            drawCircle(color, 1.4f * density.density, Offset(edgeX, edgeY))
+            // 面板体 + 边框 + 四角亮角标
+            drawRect(
+                Color(0xFF04121E).copy(alpha = 0.52f),
+                Offset(panelX, panelY), Size(panelW, panelH)
+            )
+            drawRect(
+                color.copy(alpha = 0.55f),
+                Offset(panelX, panelY), Size(panelW, panelH),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    density.density
+                )
+            )
+            val pCorner = 9f * density.density
+            listOf(
+                Offset(panelX, panelY) to listOf(1f to 0f, 0f to 1f),
+                Offset(panelX + panelW, panelY) to listOf(-1f to 0f, 0f to 1f),
+                Offset(panelX, panelY + panelH) to listOf(1f to 0f, 0f to -1f),
+                Offset(panelX + panelW, panelY + panelH) to
+                    listOf(-1f to 0f, 0f to -1f)
+            ).forEach { (origin, dirs) ->
+                dirs.forEach { (dx, dy) ->
+                    drawLine(
+                        color.copy(alpha = 0.95f), origin,
+                        Offset(
+                            origin.x + dx * pCorner,
+                            origin.y + dy * pCorner
+                        ),
+                        strokeWidth = stroke
+                    )
+                }
+            }
+            // 头部：名称打字机 + 右侧状态 + 分隔细线
+            val nameChars = (elapsed / 45L).toInt()
+                .coerceIn(0, person.name.length)
             drawContext.canvas.nativeCanvas.drawText(
-                fitText(person.name, namePaint, panelW - pad * 2),
-                px + pad, panelY + headerH * 0.72f, namePaint
+                fitText(
+                    person.name.take(nameChars), namePaint,
+                    panelW - pad * 2 - fontPx * 3.2f
+                ),
+                panelX + pad, panelY + headerH * 0.72f, namePaint
             )
-            val statusPaint = android.graphics.Paint().apply {
-                isAntiAlias = true
-                textSize = fontPx * 0.62f
-                typeface = android.graphics.Typeface.MONOSPACE
-                setColor(android.graphics.Color.BLACK)
-                textAlign = android.graphics.Paint.Align.RIGHT
-            }
-            val statusText = if (person.isPrimary) "LOCKED" else "SCAN"
-            if (namePaint.measureText(person.name) + pad * 2 +
-                statusPaint.measureText(statusText) < panelW
-            ) {
-                drawContext.canvas.nativeCanvas.drawText(
-                    statusText, px + panelW - pad,
-                    panelY + headerH * 0.72f, statusPaint
-                )
-            }
-            // 数据行：标签彩字、值白字
+            val headStatusPaint = holoPaint(
+                fontPx * 0.6f, argb
+            ).apply { textAlign = android.graphics.Paint.Align.RIGHT }
+            drawContext.canvas.nativeCanvas.drawText(
+                if (done) "COMPLETE" else "ANALYZING",
+                panelX + panelW - pad, panelY + headerH * 0.72f,
+                headStatusPaint
+            )
+            drawLine(
+                color.copy(alpha = 0.45f),
+                Offset(panelX + pad, panelY + headerH),
+                Offset(panelX + panelW - pad, panelY + headerH),
+                strokeWidth = density.density
+            )
+            // 数据行逐行打字机：标签淡青、值亮白青，行尾闪烁光标
             rows.forEachIndexed { i, (label, value) ->
+                val rowStart = 350L + i * 280L
+                if (elapsed < rowStart) return@forEachIndexed
                 val baseline = panelY + headerH + (i + 1) * rowH -
-                    fontPx * 0.32f
-                if (label.isNotEmpty()) {
-                    rowPaint.color = android.graphics.Color.rgb(
-                        (color.red * 255).toInt(),
+                    fontPx * 0.34f
+                val chars = ((elapsed - rowStart) / 24L).toInt()
+                val labelShown = label.take(chars)
+                val valueShown = value.take(
+                    (chars - label.length).coerceAtLeast(0)
+                )
+                if (labelShown.isNotEmpty()) {
+                    rowPaint.color = android.graphics.Color.argb(
+                        190, (color.red * 255).toInt(),
                         (color.green * 255).toInt(),
                         (color.blue * 255).toInt()
                     )
                     drawContext.canvas.nativeCanvas.drawText(
-                        label, px + pad, baseline, rowPaint
+                        labelShown, panelX + pad, baseline, rowPaint
                     )
                 }
-                rowPaint.color = android.graphics.Color.WHITE
                 val valueX = if (label.isEmpty()) {
-                    px + pad
+                    panelX + pad
                 } else {
-                    px + pad + labelW + labelGap
+                    panelX + pad + labelW + labelGap
                 }
-                drawContext.canvas.nativeCanvas.drawText(
-                    fitText(value, rowPaint, px + panelW - pad - valueX),
-                    valueX, baseline, rowPaint
-                )
+                if (valueShown.isNotEmpty()) {
+                    rowPaint.color = android.graphics.Color.rgb(225, 248, 255)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        fitText(
+                            valueShown, rowPaint,
+                            panelX + panelW - pad - valueX
+                        ),
+                        valueX, baseline, rowPaint
+                    )
+                }
+                val typing = chars < label.length + value.length
+                if ((typing || (i == rows.lastIndex && !done)) && blink) {
+                    val cursorX = if (valueShown.isNotEmpty() ||
+                        chars > label.length
+                    ) {
+                        valueX + rowPaint.measureText(valueShown)
+                    } else {
+                        panelX + pad + rowPaint.measureText(labelShown)
+                    }
+                    rowPaint.color = argb
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "▌", cursorX + 2f * density.density, baseline, rowPaint
+                    )
+                }
             }
         }
     }
@@ -3892,7 +3992,11 @@ private fun AffectionBar(
             .width(barWidth)
             .height(barHeight)
             .clip(RoundedCornerShape(percent = 50))
-            .background(Color(0xFF1A2433).copy(alpha = 0.55f)),
+            .background(Color(0xFF04121E).copy(alpha = 0.45f))
+            .border(
+                1.dp, Color(0xFF7FE7FF).copy(alpha = 0.6f),
+                RoundedCornerShape(percent = 50)
+            ),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
@@ -3908,7 +4012,7 @@ private fun AffectionBar(
                     .clip(RoundedCornerShape(percent = 50))
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xFFFF2E88), Color(0xFF00E5FF))
+                            listOf(Color(0xFFBFF3FF), Color(0xFF2FB9F0))
                         )
                     )
             )
