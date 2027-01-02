@@ -1779,7 +1779,7 @@ private fun CameraScreenContent(
         MapCompassOverlay(
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(start = 100.dp, top = 90.dp)
+                .padding(start = 100.dp, top = 94.dp)
                 .zIndex(3.5f)
         )
 
@@ -2337,6 +2337,8 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
     val heading = if (tick >= 0) SensorFusion.headingDeg else 0f
     val lat = GalState.locationLat.value
     val lon = GalState.locationLon.value
+    // 检测到的人（方位角是磁航向+框偏移的估算值，圆边打点并标注估算）
+    val persons = GalState.espPersons.value
     val zoom = 16
     // 经纬度 -> 瓦片分数坐标（Web Mercator），整数部分是瓦片号
     val tileCount = (1 shl zoom).toDouble()
@@ -2447,7 +2449,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
     }
     Box(
         modifier = modifier
-            .size(96.dp)
+            .size(104.dp)
             .clip(androidx.compose.foundation.shape.CircleShape)
             .background(Color(0xE60B111A))
             .border(
@@ -2487,20 +2489,107 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                         }
                     }
                 }
-                // 当前位置标记：白边蓝点 + 朝上的小三角（航向方向）
+                // 和平精英式：中心视野扇形（朝上，地图随航向转、箭头恒指上）
+                val radius = size.minDimension / 2
+                val fanR = radius * 0.78f
+                drawArc(
+                    color = Color.White.copy(alpha = 0.16f),
+                    startAngle = -125f, sweepAngle = 70f, useCenter = true,
+                    topLeft = Offset(center.x - fanR, center.y - fanR),
+                    size = Size(fanR * 2, fanR * 2)
+                )
+                for (edgeDeg in listOf(-35f, 35f)) {
+                    val rad = Math.toRadians((edgeDeg - 90f).toDouble())
+                    drawLine(
+                        Color.White.copy(alpha = 0.35f), center,
+                        Offset(
+                            center.x + (cos(rad) * fanR).toFloat(),
+                            center.y + (sin(rad) * fanR).toFloat()
+                        ),
+                        strokeWidth = size.width * 0.008f
+                    )
+                }
+                // 圆边方位刻度：每 15° 一格，随航向转（北在 heading 反方向）
+                for (deg in 0 until 360 step 15) {
+                    val rad = Math.toRadians((deg - heading - 90f).toDouble())
+                    val outer = radius - size.width * 0.012f
+                    val inner = outer - size.width *
+                        (if (deg % 45 == 0) 0.055f else 0.03f)
+                    drawLine(
+                        Color.White.copy(alpha = if (deg % 45 == 0) 0.9f else 0.45f),
+                        Offset(
+                            center.x + (cos(rad) * inner).toFloat(),
+                            center.y + (sin(rad) * inner).toFloat()
+                        ),
+                        Offset(
+                            center.x + (cos(rad) * outer).toFloat(),
+                            center.y + (sin(rad) * outer).toFloat()
+                        ),
+                        strokeWidth = size.width * 0.01f
+                    )
+                }
+                // 圆边方位字母 N/E/S/W（N 青色，其余白）
+                val labelPaint = android.graphics.Paint().apply {
+                    isAntiAlias = true
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    textSize = size.width * 0.085f
+                    setShadowLayer(3f, 0f, 0f, android.graphics.Color.BLACK)
+                }
+                for ((label, deg) in listOf("N" to 0f, "E" to 90f, "S" to 180f, "W" to 270f)) {
+                    val rad = Math.toRadians((deg - heading - 90f).toDouble())
+                    val labelR = radius * 0.84f
+                    labelPaint.color = if (label == "N") {
+                        android.graphics.Color.rgb(0, 229, 255)
+                    } else {
+                        android.graphics.Color.WHITE
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        label,
+                        center.x + (cos(rad) * labelR).toFloat(),
+                        center.y + (sin(rad) * labelR).toFloat() +
+                            labelPaint.textSize * 0.35f,
+                        labelPaint
+                    )
+                }
+                // 检测到的人：按估算方位角在圆边打点（颜色与检测框一致）
+                val personColors = listOf(
+                    Color(0xFF00E5FF), Color(0xFFFF2E88),
+                    Color(0xFFFFC857), Color(0xFF7BC47F)
+                )
+                persons.forEach { person ->
+                    val bearing = person.bearingDeg ?: return@forEach
+                    val rad = Math.toRadians((bearing - heading - 90f).toDouble())
+                    val dotR = radius * 0.88f
+                    val dotCenter = Offset(
+                        center.x + (cos(rad) * dotR).toFloat(),
+                        center.y + (sin(rad) * dotR).toFloat()
+                    )
+                    drawCircle(Color.White, size.width * 0.032f, dotCenter)
+                    drawCircle(
+                        personColors[person.colorIndex % personColors.size],
+                        size.width * 0.024f, dotCenter
+                    )
+                }
+                // 中心白色朝向箭头（恒指上）
                 val markerR = size.width * 0.055f
-                val tri = androidx.compose.ui.graphics.Path().apply {
-                    moveTo(center.x, center.y - markerR * 2.6f)
-                    lineTo(center.x - markerR * 0.9f, center.y - markerR * 0.6f)
-                    lineTo(center.x + markerR * 0.9f, center.y - markerR * 0.6f)
+                val arrow = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(center.x, center.y - markerR * 2.8f)
+                    lineTo(center.x - markerR * 1.15f, center.y + markerR * 1.5f)
+                    lineTo(center.x, center.y + markerR * 0.7f)
+                    lineTo(center.x + markerR * 1.15f, center.y + markerR * 1.5f)
                     close()
                 }
-                drawPath(tri, Color(0xFF00E5FF))
-                drawCircle(Color.White, markerR * 1.35f, center)
-                drawCircle(Color(0xFF1E88E5), markerR, center)
+                drawPath(arrow, Color.White)
+                drawPath(
+                    arrow, Color.Black.copy(alpha = 0.45f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        size.width * 0.01f
+                    )
+                )
             }
             Text(
-                "© OSM",
+                if (persons.isNotEmpty()) "© OSM · 方位估算" else "© OSM",
                 color = Color.Black.copy(alpha = 0.55f), fontSize = 7.sp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -2541,8 +2630,80 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
 }
 
 /**
- * 左上角只留圆形小地图，圆下带一行指南针角度小字，不再有位置文字卡。
- * 点圆拉起已装的百度/高德/谷歌地图，都没有给网页地图（在 CircularMiniMap 里）。
+ * 顶部横向罗盘刻度条（和平精英式）：当前朝向居中，刻度随航向滚动，
+ * 45° 一格标方位字母/角度数字，中心青色三角指当前朝向。
+ */
+@Composable
+private fun CompassStrip(heading: Float) {
+    Box(
+        modifier = Modifier
+            .width(176.dp)
+            .height(20.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color(0x990B111A))
+            .border(
+                1.dp, Color(0xFF00E5FF).copy(alpha = 0.35f),
+                RoundedCornerShape(10.dp)
+            )
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val centerX = size.width / 2
+            val pxPerDeg = size.width / 90f
+            val paint = android.graphics.Paint().apply {
+                isAntiAlias = true
+                textAlign = android.graphics.Paint.Align.CENTER
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                textSize = size.height * 0.52f
+                setShadowLayer(2f, 0f, 0f, android.graphics.Color.BLACK)
+            }
+            for (deg in -180..540 step 5) {
+                var delta = (deg - heading) % 360f
+                if (delta > 180f) delta -= 360f
+                if (delta < -180f) delta += 360f
+                val x = centerX + delta * pxPerDeg
+                if (x < 0f || x > size.width) continue
+                val norm = ((deg % 360) + 360) % 360
+                val tickH = when {
+                    norm % 45 == 0 -> size.height * 0.42f
+                    norm % 15 == 0 -> size.height * 0.3f
+                    else -> size.height * 0.18f
+                }
+                drawLine(
+                    Color.White.copy(alpha = if (norm % 45 == 0) 0.95f else 0.5f),
+                    Offset(x, size.height), Offset(x, size.height - tickH),
+                    strokeWidth = size.width * 0.006f
+                )
+                if (norm % 45 == 0) {
+                    val label = when (norm) {
+                        0 -> "N"; 90 -> "E"; 180 -> "S"; 270 -> "W"
+                        else -> norm.toString()
+                    }
+                    paint.color = if (norm == 0) {
+                        android.graphics.Color.rgb(0, 229, 255)
+                    } else {
+                        android.graphics.Color.WHITE
+                    }
+                    drawContext.canvas.nativeCanvas.drawText(
+                        label, x, size.height * 0.52f, paint
+                    )
+                }
+            }
+            // 中心朝向三角
+            val tri = androidx.compose.ui.graphics.Path().apply {
+                moveTo(centerX, size.height * 0.62f)
+                lineTo(centerX - size.height * 0.22f, size.height * 0.98f)
+                lineTo(centerX + size.height * 0.22f, size.height * 0.98f)
+                close()
+            }
+            drawPath(tri, Color(0xFF00E5FF))
+        }
+    }
+}
+
+/**
+ * 左上角和平精英式小地图：顶部罗盘刻度条 + 圆形地图 + 角度小字，
+ * 不再有位置文字卡。点圆拉起已装的百度/高德/谷歌地图，
+ * 都没有给网页地图（在 CircularMiniMap 里）。
  */
 @Composable
 private fun MapCompassOverlay(modifier: Modifier = Modifier) {
@@ -2564,6 +2725,7 @@ private fun MapCompassOverlay(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
+        CompassStrip(heading)
         CircularMiniMap()
         Text(
             "$direction ${heading.toInt()}°",
