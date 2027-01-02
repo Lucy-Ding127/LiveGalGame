@@ -18,6 +18,18 @@
     <!-- 左上角小地图/位置区显示当前位置 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- 传感器：陀螺仪/加速度计/磁力计/旋转矢量/气压计系统不设运行时权限，
+         直接可用。HIGH_SAMPLING_RATE_SENSORS 是普通权限，声明后安装即授予，
+         允许运动传感器高采样率（Android 12+ 不声明会被限到 200Hz）。
+         ACTIVITY_RECOGNITION 只给步数检测用（走动时降身高可信度）。
+         BODY_SENSORS 只管心率等身体传感器、没用上，不声明。 -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.compass" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.stepdetector" android:required="false" />
 
     <application
         android:allowBackup="true"
