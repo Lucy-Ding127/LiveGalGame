@@ -31,3 +31,11 @@
 # Failed to get field ID，必须整包保留
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
+
+# Rust 音频管道 JNI 按类名/方法名绑定，混淆后找不到 native 方法
+-keep class com.jstone.livegalgame.ai.RustAudio { *; }
+# ML Kit / TFLite 自带 consumer rules，这里再兜一层反射入口
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class org.tensorflow.lite.** { *; }
+-dontwarn org.tensorflow.lite.**
