@@ -15,8 +15,8 @@ android {
         applicationId = "com.jstone.livegalgame"
         minSdk = 24
         targetSdk = 36
-        versionCode = 30
-        versionName = "1.11.1"
+        versionCode = 31
+        versionName = "1.11.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 只打 arm64：内置 Tailscale 组件和语音模型都按 arm64 出，包体也小一截
