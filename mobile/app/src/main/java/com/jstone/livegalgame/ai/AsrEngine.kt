@@ -154,16 +154,28 @@ class AsrEngine(
         recorder.startRecording()
         val stream = rec.createStream(hotwords)
         val buffer = ShortArray(1600) // 100ms
+        // Rust 管道输出缓冲复用同一数组，长开监听不反复分配
+        val processed = FloatArray(1600)
+        val utteranceBuffer = FloatArray(16000 * 20)
+        RustAudio.reset()
         var lastPartial = ""
-        // 当前这句的采样攒起来，整句时交给声纹判断；上限 20 秒防内存涨
+        // Rust 不可用时的 Kotlin 回退：当前这句采样攒起来给声纹，上限 20 秒
         val utterance = ArrayList<Float>(16000 * 4)
         try {
             while (running) {
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read <= 0) continue
-                val samples = FloatArray(read) { buffer[it] / 32768.0f }
-                if (utterance.size < 16000 * 20) {
-                    samples.forEach { utterance.add(it) }
+                // 识别喂流走 Rust 管道（直流阻断/AGC/软限幅/环形缓冲）；
+                // 失败回退纯 Kotlin 转换，行为与旧版一致
+                val written = RustAudio.process(buffer, read, sampleRate, processed)
+                val samples = if (written > 0) {
+                    processed.copyOf(written)
+                } else {
+                    val fallback = FloatArray(read) { buffer[it] / 32768.0f }
+                    if (utterance.size < 16000 * 20) {
+                        fallback.forEach { utterance.add(it) }
+                    }
+                    fallback
                 }
                 stream.acceptWaveform(samples, sampleRate)
                 while (rec.isReady(stream)) rec.decode(stream)
@@ -172,7 +184,12 @@ class AsrEngine(
                 if (endpoint) {
                     rec.reset(stream)
                     lastPartial = ""
-                    val audio = FloatArray(utterance.size) { utterance[it] }
+                    val taken = RustAudio.takeUtterance(utteranceBuffer)
+                    val audio = if (taken > 0) {
+                        utteranceBuffer.copyOf(taken)
+                    } else {
+                        FloatArray(utterance.size) { utterance[it] }
+                    }
                     utterance.clear()
                     if (text.isNotBlank()) {
                         withContext(Dispatchers.Main) { onSentence(text, audio) }
