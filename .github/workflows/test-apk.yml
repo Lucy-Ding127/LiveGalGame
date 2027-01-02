@@ -64,6 +64,28 @@ jobs:
           ls /tmp/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8/ && cp /tmp/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8/*.onnx app/src/main/assets/punct/model.int8.onnx
           curl -sL -o app/src/main/assets/speaker/model.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
           ls -lh app/src/main/assets/punct/ app/src/main/assets/speaker/
+      - name: Download age estimation model
+        run: |
+          # UTKFace 训练的年龄估算 lite 量化模型（MIT 开源项目
+          # shubham0204/Age-Gender_Estimation_TF-Android），不进仓库
+          mkdir -p app/src/main/assets/age
+          curl -sL -o app/src/main/assets/age/model_lite_age_q.tflite https://raw.githubusercontent.com/shubham0204/Age-Gender_Estimation_TF-Android/master/app/src/main/assets/model_lite_age_q.tflite
+          ls -lh app/src/main/assets/age/
+      - name: Build Rust audio pipeline
+        working-directory: .
+        run: |
+          # Rust 音频前处理库（直流阻断/AGC/环形缓冲），cargo-ndk 编 arm64
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME="${ANDROID_NDK_ROOT:-$ANDROID_NDK_HOME}"
+          if [ -z "$ANDROID_NDK_HOME" ] || [ ! -d "$ANDROID_NDK_HOME" ]; then
+            export ANDROID_NDK_HOME=$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)
+          fi
+          echo "NDK: $ANDROID_NDK_HOME"
+          ls "$ANDROID_NDK_HOME" >/dev/null
+          cargo ndk -t arm64-v8a -o mobile/app/src/main/jniLibs \
+            build --release --manifest-path rust-audio/Cargo.toml
+          ls -lh mobile/app/src/main/jniLibs/arm64-v8a/
       - name: Build built-in Tailscale bridge
         working-directory: ./tsbridge
         run: |
