@@ -151,6 +151,40 @@ object GalSettings {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putFloat("speaker_last_similarity", similarity.toFloat()).apply()
     }
+
+    fun espConfig(context: Context): EspConfig {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return EspConfig(
+            enabled = prefs.getBoolean("esp_enabled", true),
+            skeleton = prefs.getBoolean("esp_skeleton", true),
+            lineWidth = prefs.getFloat("esp_line_width", 2f),
+            fontSize = prefs.getFloat("esp_font_size", 13f),
+            profileName = prefs.getString("esp_profile_name", "") ?: "",
+            profileRelation = prefs.getString("esp_profile_relation", "") ?: "",
+            profileNote = prefs.getString("esp_profile_note", "") ?: "",
+            customFields = prefs.getString("esp_custom_fields", "") ?: "",
+            phoneHeightM = prefs.getFloat("esp_phone_height_m", 1.5f),
+            userHeightCm = prefs.getFloat("esp_user_height_cm", 170f),
+            pitchOffsetDeg = prefs.getFloat("esp_pitch_offset_deg", 0f)
+        )
+    }
+
+    fun saveEspConfig(context: Context, config: EspConfig) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("esp_enabled", config.enabled)
+            .putBoolean("esp_skeleton", config.skeleton)
+            .putFloat("esp_line_width", config.lineWidth)
+            .putFloat("esp_font_size", config.fontSize)
+            .putString("esp_profile_name", config.profileName.trim())
+            .putString("esp_profile_relation", config.profileRelation.trim())
+            .putString("esp_profile_note", config.profileNote.trim())
+            .putString("esp_custom_fields", config.customFields.trim())
+            .putFloat("esp_phone_height_m", config.phoneHeightM)
+            .putFloat("esp_user_height_cm", config.userHeightCm)
+            .putFloat("esp_pitch_offset_deg", config.pitchOffsetDeg)
+            .apply()
+        GalState.espConfig.value = config
+    }
 }
 
 /**
@@ -184,6 +218,10 @@ object GalState {
         }
     }
     /** Agent 方案：有待分析句子在等绑定的 Agent 回选项。 */
+    /** 人物检测框：当前检出的人、画面宽高比、设置（本地检测，不上传）。 */
+    val espPersons = mutableStateOf<List<EspPerson>>(emptyList())
+    val espImageAspect = mutableStateOf(16f / 9f)
+    val espConfig = mutableStateOf(EspConfig())
     val agentWaiting = mutableStateOf(false)
     val agentLastSeenMs = mutableStateOf(0L)
 
