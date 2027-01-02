@@ -15,8 +15,8 @@ android {
         applicationId = "com.jstone.livegalgame"
         minSdk = 24
         targetSdk = 36
-        versionCode = 24
-        versionName = "1.10.5"
+        versionCode = 25
+        versionName = "1.10.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 只打 arm64：内置 Tailscale 组件和语音模型都按 arm64 出，包体也小一截
@@ -57,6 +57,14 @@ android {
             }
             // 如果不存在（在 "检查" 工作流中），
             // 这个 if 语句会跳过，构建将继续（生成一个未签名的 release 包）
+        }
+    }
+    // sherpa-onnx 的 AAR 里塞了 Windows/macOS 原生库（resources 下
+    // sherpa-onnx/native/**，约 36MB 压缩体积），安卓上永远用不到，剔掉。
+    // 安卓用的 lib/arm64-v8a/*.so 不受影响。
+    packaging {
+        resources {
+            excludes += listOf("sherpa-onnx/native/**")
         }
     }
     compileOptions {
