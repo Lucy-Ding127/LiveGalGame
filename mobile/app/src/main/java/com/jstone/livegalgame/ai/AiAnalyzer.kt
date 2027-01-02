@@ -27,7 +27,11 @@ data class AiConfig(
     val asrModel: String = "whisper-1"
 )
 
-data class AiOption(val text: String, val delta: Int)
+/**
+ * 一个回复选项。tag 是情感/风格标签（温柔/幽默/直接/调皮/认真等），
+ * 可选：旧 Agent 或模型没给时为空串，界面不显示、不报错。
+ */
+data class AiOption(val text: String, val delta: Int, val tag: String = "")
 
 object AiSettings {
     private const val PREFS = "ai_settings"
@@ -193,7 +197,9 @@ object AiAnalyzer {
     suspend fun analyze(
         config: AiConfig,
         sentences: List<String>,
-        affectionPercent: Int
+        affectionPercent: Int,
+        // 流式回调：先解析出一个选项先给界面显示，不等整批（IO 线程调用）
+        onPartialOptions: ((List<AiOption>) -> Unit)? = null
     ): List<AiOption> = withContext(Dispatchers.IO) {
         require(config.apiKey.isNotBlank()) { "还没填 API Key，先点 AI设置" }
         val history = sentences.takeLast(10).joinToString("\n")
@@ -202,10 +208,16 @@ object AiAnalyzer {
             你是恋爱互动教练。对方刚说的话（语音识别，可能有错字）：
             $history
             当前好感度：$affectionPercent%
-            给出 3 个风格不同的回复选项（简短、口语、能直接说出口），
-            并预测每个选项的好感度变化（-10 到 10 的整数）。
+            给出 3 个回复选项（简短、口语、能直接说出口），风格必须拉开分工，
+            不要三个都稳妥：
+            1. 稳妥温柔：体贴接住对方的话，tag 写「温柔」；
+            2. 幽默调皮：带点玩笑和撩拨，tag 写「幽默」或「调皮」；
+            3. 直接直球：直白表态、不绕弯，tag 写「直接」。
+            每个选项带 tag 情感标签（温柔/幽默/直接/调皮/认真里选最贴的一个），
+            并预测好感度变化 delta（-10 到 10 的整数）：三选项的 delta 要拉开
+            差距（例如 +4、+1、-2 这种分布），不要都挤在 0 附近。
             只输出 JSON，不要任何解释：
-            {"options":[{"text":"回复内容","delta":2},{"text":"...","delta":0},{"text":"...","delta":-1}]}
+            {"options":[{"text":"回复内容","delta":4,"tag":"温柔"},{"text":"...","delta":1,"tag":"幽默"},{"text":"...","delta":-2,"tag":"直接"}]}
         """.trimIndent()
         val model = config.model.trim()
 
@@ -213,6 +225,7 @@ object AiAnalyzer {
             "anthropic" -> {
                 val body = JSONObject().apply {
                     put("model", model)
+                    put("stream", true)
                     put("max_tokens", 300)
                     put("system", "只输出 JSON。")
                     put("messages", JSONArray().put(JSONObject().apply {
@@ -220,37 +233,56 @@ object AiAnalyzer {
                         put("content", prompt)
                     }))
                 }
-                val json = JSONObject(requestText(open(config, "/v1/messages", "POST"), body))
-                val blocks = json.getJSONArray("content")
-                (0 until blocks.length())
-                    .mapNotNull { blocks.optJSONObject(it)?.optString("text") }
-                    .joinToString("")
+                val (streamed, payload) = streamContent(
+                    config, "/v1/messages", body, onPartialOptions
+                ) { event ->
+                    if (event.optString("type") == "content_block_delta") {
+                        event.optJSONObject("delta")?.opt("text") as? String
+                    } else null
+                }
+                if (streamed) payload else {
+                    val blocks = JSONObject(payload).getJSONArray("content")
+                    (0 until blocks.length())
+                        .mapNotNull { blocks.optJSONObject(it)?.optString("text") }
+                        .joinToString("")
+                }
             }
             "responses" -> {
                 val body = JSONObject().apply {
                     put("model", model)
+                    put("stream", true)
                     put("instructions", "只输出 JSON。")
                     put("input", prompt)
                     put("max_output_tokens", 300)
                 }
-                val json = JSONObject(requestText(open(config, "/responses", "POST"), body))
-                json.optString("output_text").takeIf { it.isNotBlank() }
-                    ?: run {
-                        val output = json.optJSONArray("output") ?: JSONArray()
-                        buildString {
-                            for (i in 0 until output.length()) {
-                                val parts = output.optJSONObject(i)
-                                    ?.optJSONArray("content") ?: continue
-                                for (j in 0 until parts.length()) {
-                                    append(parts.optJSONObject(j)?.optString("text") ?: "")
+                val (streamed, payload) = streamContent(
+                    config, "/responses", body, onPartialOptions
+                ) { event ->
+                    if (event.optString("type") == "response.output_text.delta") {
+                        event.opt("delta") as? String
+                    } else null
+                }
+                if (streamed) payload else {
+                    val json = JSONObject(payload)
+                    json.optString("output_text").takeIf { it.isNotBlank() }
+                        ?: run {
+                            val output = json.optJSONArray("output") ?: JSONArray()
+                            buildString {
+                                for (i in 0 until output.length()) {
+                                    val parts = output.optJSONObject(i)
+                                        ?.optJSONArray("content") ?: continue
+                                    for (j in 0 until parts.length()) {
+                                        append(parts.optJSONObject(j)?.optString("text") ?: "")
+                                    }
                                 }
                             }
                         }
-                    }
+                }
             }
             else -> {
                 val body = JSONObject().apply {
                     put("model", model)
+                    put("stream", true)
                     put("temperature", 0.9)
                     put("max_tokens", 300)
                     put("messages", JSONArray().apply {
@@ -276,27 +308,168 @@ object AiAnalyzer {
                             put("reasoning_effort", "low")
                     }
                 }
-                JSONObject(requestText(open(config, "/chat/completions", "POST"), body))
-                    .getJSONArray("choices").getJSONObject(0)
-                    .getJSONObject("message").getString("content")
+                val (streamed, payload) = streamContent(
+                    config, "/chat/completions", body, onPartialOptions
+                ) { event ->
+                    event.optJSONArray("choices")?.optJSONObject(0)
+                        ?.optJSONObject("delta")?.opt("content") as? String
+                }
+                if (streamed) payload else {
+                    JSONObject(payload)
+                        .getJSONArray("choices").getJSONObject(0)
+                        .getJSONObject("message").getString("content")
+                }
             }
         }
         parseOptions(content)
     }
 
+    private fun optionOf(item: JSONObject): AiOption = AiOption(
+        text = item.optString("text").trim(),
+        delta = item.optInt("delta", 0).coerceIn(-10, 10),
+        // tag 可选：没给就是空串，界面不显示
+        tag = item.optString("tag").trim().take(6)
+    )
+
     private fun parseOptions(content: String): List<AiOption> {
-        val jsonText = content.substringAfter('{', "")
-            .let { if (it.isEmpty()) content else "{$it" }
-            .substringBeforeLast('}', "")
-            .let { if (it.isEmpty()) content else "$it}" }
-        val options = JSONObject(jsonText).getJSONArray("options")
-        return (0 until options.length()).map { i ->
-            val item = options.getJSONObject(i)
-            AiOption(
-                text = item.optString("text").trim(),
-                delta = item.optInt("delta", 0).coerceIn(-10, 10)
-            )
-        }.filter { it.text.isNotBlank() }
+        val parsed = runCatching {
+            val jsonText = content.substringAfter('{', "")
+                .let { if (it.isEmpty()) content else "{$it" }
+                .substringBeforeLast('}', "")
+                .let { if (it.isEmpty()) content else "$it}" }
+            val options = JSONObject(jsonText).getJSONArray("options")
+            (0 until options.length()).map { i -> optionOf(options.getJSONObject(i)) }
+                .filter { it.text.isNotBlank() }
+        }.getOrNull()
+        // 整包解析失败（如流被截断）时，退到已闭合的选项对象
+        return (parsed?.takeIf { it.isNotEmpty() } ?: extractCompleteOptions(content))
             .ifEmpty { throw IllegalStateException("AI 没给出可用选项，换个模型试试") }
+    }
+
+    /**
+     * 从还没写完的 JSON 文本里提取已闭合的选项对象（流式先到先显示）。
+     * 只认 options 数组里完整的 {...}，字符串内的括号和转义不误判。
+     */
+    private fun extractCompleteOptions(content: String): List<AiOption> {
+        val arrayStart = content.indexOf('[')
+        if (arrayStart < 0) return emptyList()
+        val result = mutableListOf<AiOption>()
+        var i = arrayStart + 1
+        while (i < content.length) {
+            val ch = content[i]
+            if (ch == ']') break
+            if (ch != '{') {
+                i++
+                continue
+            }
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var end = -1
+            var j = i
+            while (j < content.length) {
+                val c = content[j]
+                when {
+                    escaped -> escaped = false
+                    inString && c == '\\' -> escaped = true
+                    c == '"' -> inString = !inString
+                    !inString && c == '{' -> depth++
+                    !inString && c == '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            end = j
+                            break
+                        }
+                    }
+                }
+                j++
+            }
+            if (end < 0) break
+            runCatching { optionOf(JSONObject(content.substring(i, end + 1))) }
+                .getOrNull()?.takeIf { it.text.isNotBlank() }
+                ?.let { result.add(it) }
+            i = end + 1
+        }
+        return result
+    }
+
+    /**
+     * SSE 流式请求：逐行读 data: 事件，deltaOf 抽文本增量累积，
+     * 每多闭合一个选项就回调 onPartialOptions 先显示。
+     * 返回 (是否真流式, 累积文本或整包原文)；服务端忽略 stream
+     * 直接回整包 JSON 时 streamed=false，调用方按原方式解析。
+     */
+    private fun streamContent(
+        config: AiConfig,
+        path: String,
+        body: JSONObject,
+        onPartialOptions: ((List<AiOption>) -> Unit)?,
+        deltaOf: (JSONObject) -> String?
+    ): Pair<Boolean, String> {
+        val conn = open(config, path, "POST")
+        try {
+            conn.setRequestProperty("Accept", "text/event-stream")
+            conn.doOutput = true
+            conn.outputStream.use {
+                it.write(body.toString().toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            val reader = (if (code in 200..299) conn.inputStream
+                          else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)
+                ?: throw IllegalStateException("AI 接口没返回内容（$code）")
+            val accumulated = StringBuilder()
+            val raw = StringBuilder()
+            var sawSse = false
+            var emitted = 0
+            reader.useLines { lines ->
+                for (line in lines) {
+                    val trimmed = line.trim()
+                    when {
+                        trimmed.startsWith("data:") -> {
+                            sawSse = true
+                            val data = trimmed.removePrefix("data:").trim()
+                            if (data.isEmpty() || data == "[DONE]") continue
+                            val event = runCatching { JSONObject(data) }
+                                .getOrNull() ?: continue
+                            event.optJSONObject("error")?.let { error ->
+                                throw IllegalStateException(
+                                    "AI 接口报错：" +
+                                        error.optString("message").ifBlank { data.take(200) }
+                                )
+                            }
+                            val delta = deltaOf(event)
+                            if (!delta.isNullOrEmpty()) {
+                                accumulated.append(delta)
+                                val partial = extractCompleteOptions(
+                                    accumulated.toString()
+                                )
+                                if (partial.size > emitted) {
+                                    emitted = partial.size
+                                    onPartialOptions?.invoke(partial)
+                                }
+                            }
+                        }
+                        trimmed.startsWith("event:") -> sawSse = true
+                        trimmed.isNotEmpty() && !sawSse ->
+                            raw.append(line).append('\n')
+                    }
+                }
+            }
+            if (code !in 200..299) {
+                val text = raw.toString()
+                val detail = runCatching {
+                    val json = JSONObject(text)
+                    json.optJSONObject("error")?.optString("message")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: json.optString("message").takeIf { it.isNotBlank() }
+                }.getOrNull() ?: text.take(200)
+                throw IllegalStateException("AI 接口报错 $code：$detail")
+            }
+            return if (sawSse) true to accumulated.toString()
+            else false to raw.toString()
+        } finally {
+            conn.disconnect()
+        }
     }
 }
