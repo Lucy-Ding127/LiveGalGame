@@ -822,10 +822,13 @@ fun CameraScreen(
                         )
                         TextButton(onClick = {
                             val ip = GalState.remoteIp.value ?: "<手机的 Tailscale 地址>"
+                            // 复制内容带完整 Token 明文，整段粘给 Agent 就能直接用；
+                            // 设置页界面上仍只掩码显示
+                            val token = GalSettings.remoteToken(context)
                             val guide = "LiveGalGame Agent 绑定接入说明\n" +
                                 "地址：http://$ip:18766\n" +
-                                "Token：${GalSettings.remoteToken(context)}\n" +
-                                "请求头带 Authorization: Bearer <Token>。\n" +
+                                "Token：$token\n" +
+                                "每个请求头带 Authorization: Bearer $token\n" +
                                 "循环长轮询 GET /pending?wait=25 拿待分析句子" +
                                 "（含 id、sentences、affectionPercent）；" +
                                 "给出 3 个回复选项后 POST /options 回填 " +
@@ -835,8 +838,12 @@ fun CameraScreen(
                             clipboard.setText(
                                 androidx.compose.ui.text.AnnotatedString(guide)
                             )
+                            android.widget.Toast.makeText(
+                                context, "接入说明已复制（含完整 Token），直接粘给 Agent",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }) {
-                            Text("复制 Agent 接入说明", color = Color(0xFF8AB4F8))
+                            Text("复制 Agent 接入说明（含 Token）", color = Color(0xFF8AB4F8))
                         }
                     }
                     if (analysisMode == "agent") {
