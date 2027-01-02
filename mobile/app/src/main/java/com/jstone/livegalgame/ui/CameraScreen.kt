@@ -65,6 +65,7 @@ import com.jstone.livegalgame.ai.AiOption
 import com.jstone.livegalgame.ai.AiSettings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -83,7 +84,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -147,7 +147,6 @@ import java.lang.IllegalStateException
 import android.os.Build
 import android.provider.MediaStore
 import android.view.View
-import com.jstone.livegalgame.R
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.cos
@@ -866,10 +865,11 @@ fun CameraScreen(
                 usePlatformDefaultWidth = false
             )
         ) {
+            ClearDialogDim()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0x73000000))
+                    .background(Color.Transparent)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -1531,10 +1531,22 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                     Text("人物检测框（本地检测，不上传画面）", color = Color(0xFF00E5FF), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     Text(
                         "角标框锁人、骨骼线、头顶名字/距离/年龄/身高（估算）。" +
-                            "身高距离用陀螺仪+加速度计俯仰角和手机离地高三角解算，" +
-                            "脚看不见时退化估算并标可信度。档案显示在画面里最大的人身上" +
-                            "（不做身份识别）。",
+                            "姿态优先用旋转矢量融合，身高距离用俯仰角和手机离地高" +
+                            "三角解算（几何）；脚被挡住时用肩/髋/膝关键点比例推" +
+                            "全身高（比例），标方法和可信度。档案显示在画面里最大" +
+                            "的人身上（不做身份识别）。",
                         color = Color(0xFF9FB3C8), fontSize = 11.sp
+                    )
+                    var sensorTick by remember { mutableStateOf(0) }
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            delay(800)
+                            sensorTick++
+                        }
+                    }
+                    Text(
+                        if (sensorTick >= 0) SensorFusion.probe(context) else "",
+                        color = Color(0xFF7BC47F), fontSize = 11.sp
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -1577,6 +1589,12 @@ GET /status 确认 analysisMode=agent → GET /history 补上下文 → 循环 {
                         value = espConfig.userHeightCm,
                         onValueChange = { updateEsp(espConfig.copy(userHeightCm = it)) },
                         valueRange = 140f..200f, steps = 59
+                    )
+                    Text(
+                        "校准身高：先量平时举手机时镜头离地多高（站着约1.4~1.6米、" +
+                            "坐着约1.1~1.3米），上面滑杆填这个数；再水平举手机点下面" +
+                            "校准俯仰。手机离地高填错，身高距离会整体偏。",
+                        color = Color(0xFF9FB3C8), fontSize = 11.sp
                     )
                     TextButton(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), onClick = {
                         // 水平举手机对准前方时点：把当前俯仰读数归零校准
@@ -1722,8 +1740,6 @@ private fun CameraScreenContent(
     progress: Float,
     timeRemainingSec: Float,
     isRealtimePreview: Boolean = false,
-    rectOffsetX: Dp = 4.dp,
-    rectOffsetY: Dp = 10.dp,
     chapterTitle: String,
     previewView: @Composable () -> Unit,
     affectionLevel: Float,
@@ -1740,41 +1756,28 @@ private fun CameraScreenContent(
     onOverlay: () -> Unit = {},
     onAiOptionSelected: (AiOption) -> Unit = {}
 ) {
-    val context = LocalContext.current
-    val hasChapterDrawable = remember(context) {
-        context.resources.getIdentifier("chapter", "drawable", context.packageName) != 0
-    }
     val configuration = LocalConfiguration.current
-    val referenceWidth = 853f
-    val referenceHeight = 480f
-    val widthRatio = configuration.screenWidthDp.toFloat() / referenceWidth
-    val heightRatio = configuration.screenHeightDp.toFloat() / referenceHeight
-    val scaleBase = min(widthRatio, heightRatio)
-    val scaleFactor = (scaleBase * 1.25f).coerceIn(0.85f, 1.75f)
 
     val density = LocalDensity.current
     // 小地图贴左上角（8dp 边距）：罗盘条 18 + 圆 104 + 角度标签约 18，
-    // 好感度条移到地图下方；地图关掉时恢复原来的章节标签下方位置
+    // 好感度细条（无贴图）排在地图下方；地图关掉时排在章节文字下方
     val minimapEnabled = GalState.espConfig.value.mapEnabled
-    val chapterBottomOffset = if (minimapEnabled) 160.dp else 24.dp + 68.dp
-    val heartSize = (40f * scaleFactor).dp
-    val spacerHeight = (4f * scaleFactor).dp
-    val affectionBarWidth = (24f * scaleFactor).dp
+    val affectionTopOffset = if (minimapEnabled) 156.dp else 48.dp
+    val affectionBarWidth = 6.dp
 
-    val fallbackGradientTop = (configuration.screenHeightDp.toFloat() * 0.6f).dp
-    val fallbackBarHeight = (fallbackGradientTop - chapterBottomOffset - heartSize - spacerHeight).coerceAtLeast(0.dp)
+    val fallbackCaptionTop = (configuration.screenHeightDp.toFloat() * 0.6f).dp
+    val fallbackBarHeight =
+        (fallbackCaptionTop - affectionTopOffset).coerceAtLeast(0.dp)
 
     var captionTopPx by remember { mutableStateOf<Float?>(null) }
 
-    val heartSizePx = with(density) { heartSize.toPx() }
-    val spacerHeightPx = with(density) { spacerHeight.toPx() }
-    val columnTopOffsetPx = with(density) { chapterBottomOffset.toPx() }
+    val columnTopOffsetPx = with(density) { affectionTopOffset.toPx() }
     val computedBarHeightPx = captionTopPx?.let { top ->
-        max(0f, top - columnTopOffsetPx - heartSizePx - spacerHeightPx)
+        max(0f, top - columnTopOffsetPx)
     }
     val affectionBarHeight = computedBarHeightPx?.let { px -> with(density) { px.toDp() } } ?: fallbackBarHeight
 
-    val columnTopOffset = chapterBottomOffset
+    val columnTopOffset = affectionTopOffset
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 1. 摄像头预览或占位图一直在最底层
@@ -1806,12 +1809,6 @@ private fun CameraScreenContent(
                 .zIndex(3f),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            HeartIcon(
-                modifier = Modifier
-                    .size(heartSize)
-                    .zIndex(1f)
-            )
-            Spacer(modifier = Modifier.height(spacerHeight))
             AffectionBar(
                 affectionLevel = affectionLevel,
                 modifier = Modifier.zIndex(0f),
@@ -1820,57 +1817,24 @@ private fun CameraScreenContent(
             )
         }
 
-        // 章节标签：小地图开着时移到地图右侧并缩小避让，关掉时回左上角
-        Box(
+        // 章节：只留纯文字（绿牌贴图已删），阴影保可读
+        Text(
+            text = chapterTitle,
+            color = Color(0xFF00E5FF),
+            fontSize = if (minimapEnabled) 13.sp else 15.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            style = TextStyle(
+                shadow = Shadow(Color.Black, Offset(2f, 2f), 6f)
+            ),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(
-                    start = if (minimapEnabled) 120.dp else 0.dp,
-                    top = if (minimapEnabled) 8.dp else 24.dp
+                    start = if (minimapEnabled) 124.dp else 16.dp,
+                    top = if (minimapEnabled) 10.dp else 16.dp
                 )
                 .zIndex(2f)
-        ) {
-            val baseModifier = if (minimapEnabled) {
-                Modifier.width(150.dp).height(48.dp)
-            } else {
-                Modifier.width(180.dp).height(68.dp)
-            }
-            if (hasChapterDrawable) {
-                Image(
-                    painter = painterResource(id = R.drawable.chapter),
-                    contentDescription = "Chapter background",
-                    contentScale = ContentScale.FillBounds,
-                    modifier = baseModifier
-                )
-            } else {
-                Box(
-                    modifier = baseModifier
-                        .background(
-                            color = Color(0x990B111A),
-                            shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
-                        )
-                        .border(
-                            1.dp, Color(0xFF00E5FF).copy(alpha = 0.5f),
-                            RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp)
-                        )
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(start = if (minimapEnabled) 16.dp else 24.dp, end = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(
-                    text = chapterTitle,
-                    color = Color(0xFF00E5FF),
-                    fontSize = if (minimapEnabled) 15.sp else 18.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1
-                )
-            }
-        }
+        )
 
         // 2. 图像或加载指示器
         when {
@@ -1898,102 +1862,26 @@ private fun CameraScreenContent(
             }
         }
 
-        // 将渐变背景和字幕包裹在一个父 Box 中
-        Box(modifier = Modifier.align(Alignment.BottomCenter)) {
-            // 渐变背景层
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(0.4f)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.5f to Color(0xCCFFC0CB)
-                            )
-                        )
-                    )
-            ) {}
-
-            // 进度条 + 倒计时（右下角，宽度为屏幕的 1/6）
+        // 底部区：无半透明渐变遮罩，画面全透，只留字幕/按钮/细进度条
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            // 进度细条（右下角，蛋糕贴图和厚描边已删）
             val screenWidthDp = configuration.screenWidthDp.dp
             val progressWidth = (screenWidthDp / 8)
-            Row(
+            LinearProgressIndicator(
+                progress = progress,
+                color = Color(0xFF00E5FF),
+                trackColor = Color(0xFF1A2433).copy(alpha = 0.45f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = 40.dp)
-                    .zIndex(3f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.strbcake),
-                    contentDescription = "Progress icon",
-                    modifier = Modifier
-                        .offset(x = 16.dp, y = 6.dp)
-                        .width(48.dp)
-                        .height(48.dp)
-                )
-
-                Column(
-                    horizontalAlignment = Alignment.End
-                ) {
-//                Text(
-//                    text = String.format("下次更新: %.1f s", timeRemainingSec),
-//                    color = Color.White,
-//                    modifier = Modifier.padding(bottom = 6.dp)
-//                )
-                // 在进度条下方绘制一个不透明的墨绿色圆角条，作为描边背景
-                val borderExtra = 8.dp
-                val borderHeight = 14.dp
-                val borderWidth = progressWidth + borderExtra
-
-                // 使用 Canvas 绘制：先画外部实心圆角矩形，然后抠出中间的透明区域
-                val outerRadius = 8.dp
-                val innerRadius = 6.dp
-                val innerPadding = 4.dp
-
-                val density = LocalDensity.current
-                Canvas(modifier = Modifier
-                    .width(borderWidth)
-                    .height(borderHeight)
-                    .offset(x = rectOffsetX, y = rectOffsetY)
-                ) {
-                    val w = size.width
-                    val h = size.height
-
-                    // 外矩形（实心）
-                    drawRoundRect(
-                        color = Color(0xFF083E2C),
-                        size = Size(w, h),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(outerRadius.toPx(), outerRadius.toPx())
-                    )
-
-                    // 中间抠空矩形：使用 BlendMode.Clear 清除中间区域，产生透明孔
-                    val innerLeft = innerPadding.toPx()
-                    val innerTop = innerPadding.toPx()
-                    val innerW = w - innerPadding.toPx() * 2
-                    val innerH = h - innerPadding.toPx() * 2
-                    drawRoundRect(
-                        color = Color.Transparent,
-                        topLeft = Offset(innerLeft, innerTop),
-                        size = Size(innerW, innerH),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(innerRadius.toPx(), innerRadius.toPx()),
-                        //blendMode = BlendMode.Clear
-                    )
-                }
-
-                    // 进度条位于上层，宽度小一些以露出背景作为描边
-                    LinearProgressIndicator(
-                        progress = progress,
-                        color = Color(0xFF00E5FF),
-                        trackColor = Color(0xFF1A2433),
-                        modifier = Modifier
-                            .width(progressWidth)
-                            .height(6.dp)
-                    )
-                }
-            }
+                    .width(progressWidth)
+                    .height(3.dp)
+                    .zIndex(3f)
+            )
 
             // 字幕层：背景透明、只靠文字阴影保可读，出现/消失淡入上移；
             // partial 高频更新时文字直接刷新，不做逐字动画免得拖慢字幕
@@ -2135,7 +2023,8 @@ private fun CameraScreenContent(
 @Composable
 private fun PermissionRow(
     title: String, purpose: String,
-    isGranted: Boolean, action: (() -> Unit)?
+    isGranted: Boolean, statusText: String? = null,
+    action: (() -> Unit)? = null
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -2150,7 +2039,12 @@ private fun PermissionRow(
             )
             Text(purpose, color = Color(0xFF9FB3C8), fontSize = 10.sp)
         }
-        if (isGranted) {
+        if (statusText != null) {
+            Text(
+                statusText, color = Color(0xFF7BC47F), fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        } else if (isGranted) {
             Text(
                 "已授予", color = Color(0xFF7BC47F), fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace
@@ -2160,6 +2054,18 @@ private fun PermissionRow(
                 Text("去授予", color = Color(0xFFFF2E88))
             }
         }
+    }
+}
+
+/** Dialog 默认会给背景压一层系统暗幕；这里归零，画面保持全透，
+ * 只留透明点击层点外部关闭。 */
+@Composable
+private fun ClearDialogDim() {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as?
+            androidx.compose.ui.window.DialogWindowProvider)?.window
+        window?.setDimAmount(0f)
     }
 }
 
@@ -2200,8 +2106,14 @@ private fun PermissionGuideDialog(
     }.getOrDefault(false)
     val locationGranted = granted(android.Manifest.permission.ACCESS_FINE_LOCATION) ||
         granted(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+    val activityGranted = Build.VERSION.SDK_INT < 29 ||
+        granted(android.Manifest.permission.ACTIVITY_RECOGNITION)
+    // 普通权限：Manifest 声明后安装即授予（Android 12+ 才有这个限制）
+    val highSamplingGranted = Build.VERSION.SDK_INT < 31 ||
+        granted("android.permission.HIGH_SAMPLING_RATE_SENSORS")
+    val sensorStatus = if (tick >= 0) SensorFusion.probe(context) else "" 
     val allGranted = micGranted && cameraGranted && notificationGranted &&
-        overlayGranted && batteryGranted && locationGranted
+        overlayGranted && batteryGranted && locationGranted && activityGranted
     LaunchedEffect(allGranted) {
         if (allGranted && autoCloseWhenAllGranted) {
             delay(600)
@@ -2214,8 +2126,9 @@ private fun PermissionGuideDialog(
             usePlatformDefaultWidth = false
         )
     ) {
+        ClearDialogDim()
         Box(
-            modifier = Modifier.fillMaxSize().background(Color(0x73000000)),
+            modifier = Modifier.fillMaxSize().background(Color.Transparent),
             contentAlignment = Alignment.Center
         ) {
             AnimatedVisibility(
@@ -2313,10 +2226,32 @@ private fun PermissionGuideDialog(
                         )
                     }
                     PermissionRow(
-                        "陀螺仪 / 加速度计 / 磁力计",
-                        "算俯仰角、方位和指南针；传感器不用授权，直接可用",
-                        true, null
+                        "运动传感器（不用授权）",
+                        "陀螺/加速度/磁力/旋转矢量/气压计算俯仰、方位、" +
+                            "身高距离；系统不设运行时权限，直接可用。" +
+                            sensorStatus,
+                        true, statusText = "免授权"
                     )
+                    PermissionRow(
+                        "高采样率传感器",
+                        "已在 Manifest 声明，安装即授予，不用点；" +
+                            "允许运动传感器高采样率不被系统限速",
+                        highSamplingGranted,
+                        statusText = if (highSamplingGranted) "已声明" else "未声明"
+                    )
+                    PermissionRow(
+                        "身体活动（步数，可选）",
+                        "只判断走动中、降低身高可信度防跳变，不记步数历史",
+                        activityGranted
+                    ) {
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            runtimeLauncher.launch(
+                                arrayOf(
+                                    android.Manifest.permission.ACTIVITY_RECOGNITION
+                                )
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
@@ -2411,7 +2346,7 @@ private fun CircularMiniMap(modifier: Modifier = Modifier) {
                                 conn.readTimeout = 4000
                                 conn.setRequestProperty(
                                     "User-Agent",
-                                    "LiveGalGame/1.10.9 (Android; personal minimap)"
+                                    "LiveGalGame/1.11.0 (Android; personal minimap)"
                                 )
                                 conn.inputStream.use { it.readBytes() }
                             }.getOrNull()
@@ -2861,7 +2796,10 @@ private fun EspOverlay(affectionLevel: Float) {
                 )
                 val detail = listOfNotNull(
                     person.ageYears?.let { "约${it}岁(估算)" },
-                    person.heightCm?.let { "身高约${it.toInt()}cm(估算)" },
+                    person.heightCm?.let {
+                        "身高约${it.toInt()}cm(" +
+                            person.heightMethod.ifBlank { "估算" } + ")"
+                    },
                     person.heightDiffCm?.let {
                         (if (it >= 0) "比你高" else "比你矮") +
                             "${kotlin.math.abs(it).toInt()}cm"
@@ -2929,20 +2867,11 @@ private fun CyberTextButton(
 }
 
 @Composable
-private fun HeartIcon(modifier: Modifier = Modifier) {
-    Image(
-        painter = painterResource(id = R.drawable.heart),
-        contentDescription = "Affection heart",
-        modifier = modifier
-    )
-}
-
-@Composable
 private fun AffectionBar(
     affectionLevel: Float,
     modifier: Modifier = Modifier,
     barHeight: Dp = 180.dp,
-    barWidth: Dp = 24.dp
+    barWidth: Dp = 6.dp
 ) {
     val clampedTarget = affectionLevel.coerceIn(0f, 1f)
     val clamped by animateFloatAsState(
@@ -2960,7 +2889,7 @@ private fun AffectionBar(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(4.dp),
+                .padding(1.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
             Box(
