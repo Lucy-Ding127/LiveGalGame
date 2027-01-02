@@ -174,7 +174,8 @@ object GalSettings {
             customFields = prefs.getString("esp_custom_fields", "") ?: "",
             phoneHeightM = prefs.getFloat("esp_phone_height_m", 1.5f),
             userHeightCm = prefs.getFloat("esp_user_height_cm", 170f),
-            pitchOffsetDeg = prefs.getFloat("esp_pitch_offset_deg", 0f)
+            pitchOffsetDeg = prefs.getFloat("esp_pitch_offset_deg", 0f),
+            mapEnabled = prefs.getBoolean("map_enabled", true)
         )
     }
 
@@ -191,6 +192,7 @@ object GalSettings {
             .putFloat("esp_phone_height_m", config.phoneHeightM)
             .putFloat("esp_user_height_cm", config.userHeightCm)
             .putFloat("esp_pitch_offset_deg", config.pitchOffsetDeg)
+            .putBoolean("map_enabled", config.mapEnabled)
             .apply()
         GalState.espConfig.value = config
     }
@@ -231,6 +233,12 @@ object GalState {
     val espPersons = mutableStateOf<List<EspPerson>>(emptyList())
     val espImageAspect = mutableStateOf(16f / 9f)
     val espConfig = mutableStateOf(EspConfig())
+    /** 左上角位置区：坐标/地名/精度，本地显示不上传。 */
+    var appContext: Context? = null
+    val locationLat = mutableStateOf<Double?>(null)
+    val locationLon = mutableStateOf<Double?>(null)
+    val locationName = mutableStateOf("")
+    val locationAccuracyM = mutableStateOf(-1f)
     val agentWaiting = mutableStateOf(false)
     val agentLastSeenMs = mutableStateOf(0L)
 
