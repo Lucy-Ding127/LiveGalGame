@@ -73,6 +73,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -730,6 +731,15 @@ fun CameraScreen(
             )
         }
         var enrolling by remember { mutableStateOf(false) }
+        // 照读录入：当前念到第几句（-1 未开始，0~3 进行中，4 念完）
+        var enrollStep by remember { mutableStateOf(-1) }
+        var enrollStop by remember { mutableStateOf(false) }
+        var speakerThreshold by remember {
+            mutableStateOf(GalSettings.speakerThreshold(context))
+        }
+        var lastSimilarity by remember {
+            mutableStateOf(GalSettings.lastSimilarity(context))
+        }
         var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
         var fetchError by remember { mutableStateOf<String?>(null) }
         val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
@@ -1153,36 +1163,152 @@ fun CameraScreen(
                     }
                     Text("声纹分人", color = Color(0xFF9FB3C8), fontSize = 14.sp)
                     Text(enrollStatus, color = Color.White, fontSize = 14.sp)
+                    Text(
+                        "点开始后照着念下面四句，念完一句停一下会自动跳下一句。" +
+                            "安静环境、离手机一臂远、正常音量，四句念完最准（约 15 秒）。" +
+                            "旧声纹在新录成功前不会被覆盖。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    ENROLL_PROMPTS.forEachIndexed { index, prompt ->
+                        val isCurrent = enrolling && enrollStep == index
+                        val isDone = enrollStep > index || enrollStep == ENROLL_PROMPTS.size
+                        Text(
+                            (if (isDone) "✓ " else if (isCurrent) "▶ " else "${index + 1}. ") + prompt,
+                            color = if (isCurrent) Color(0xFF8AB4F8)
+                            else if (isDone) Color(0xFF7BC47F) else Color.White,
+                            fontSize = if (isCurrent) 18.sp else 16.sp,
+                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isCurrent) Color(0xFF2A3A4F) else Color(0xFF232D3A),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             enabled = !enrolling,
                             onClick = {
                                 enrolling = true
-                                enrollStatus = "录音中，请正常说话 5 秒…"
+                                enrollStop = false
+                                enrollStep = 0
+                                enrollStatus = "录音中，照着念第一句，念完停一下…"
                                 dialogScope.launch {
-                                    val audio = recordEnrollmentAudio()
-                                    val embedding = audio?.let {
-                                        SpeechExtras.embedding(context, it)
-                                    }
-                                    if (embedding != null) {
-                                        GalSettings.saveEmbedding(context, embedding)
-                                        enrollStatus = "已录入本人声纹，之后每句会标【我/对方】"
+                                    val recording = recordEnrollmentAudio(
+                                        onSentence = { done ->
+                                            dialogScope.launch {
+                                                enrollStep = done
+                                                enrollStatus = if (done >= ENROLL_PROMPTS.size)
+                                                    "四句念完了，正在生成声纹…"
+                                                else "录音中，接着念第 ${done + 1} 句…"
+                                            }
+                                        },
+                                        shouldStop = { enrollStop }
+                                    )
+                                    if (recording == null || recording.segments.isEmpty()) {
+                                        enrollStatus = "没录到声音，检查麦克风权限后重试（旧声纹还在）"
+                                        enrollStep = -1
                                     } else {
-                                        enrollStatus = "录入失败，检查麦克风权限后重试"
+                                        val quality =
+                                            SpeechExtras.qualityWarning(recording.allAudio)
+                                        if (quality?.severe == true) {
+                                            enrollStatus = quality.message + "（旧声纹还在）"
+                                            enrollStep = -1
+                                        } else {
+                                            val result = SpeechExtras.enrollEmbedding(
+                                                context, recording.segments
+                                            )
+                                            if (result != null) {
+                                                GalSettings.saveEmbedding(
+                                                    context, result.embedding
+                                                )
+                                                enrollStep = ENROLL_PROMPTS.size
+                                                enrollStatus =
+                                                    "已录入本人声纹（${result.segmentCount} 句平均，" +
+                                                        "自检相似度 " +
+                                                        String.format(
+                                                            "%.2f", result.selfSimilarity
+                                                        ) + "），之后每句会标【我/对方】" +
+                                                        (quality?.let { "。${it.message}" } ?: "")
+                                            } else {
+                                                enrollStatus =
+                                                    "录入失败，检查麦克风权限后重试（旧声纹还在）"
+                                                enrollStep = -1
+                                            }
+                                        }
                                     }
                                     enrolling = false
                                 }
                             }
                         ) {
                             Text(
-                                if (enrolling) "录音中…" else "录入我的声纹（5 秒）",
+                                if (enrolling) "录音中…" else "开始照读录入（约 15 秒）",
                                 color = Color(0xFF8AB4F8)
                             )
                         }
+                        if (enrolling) {
+                            TextButton(onClick = { enrollStop = true }) {
+                                Text("提前结束并保存", color = Color(0xFFFFCC80))
+                            }
+                        }
+                        TextButton(
+                            enabled = !enrolling,
+                            onClick = {
+                                GalSettings.clearEmbedding(context)
+                                enrollStep = -1
+                                lastSimilarity = -1f
+                                enrollStatus = "已清除声纹，不再标【我/对方】"
+                            }
+                        ) { Text("清除声纹", color = Color.White) }
+                    }
+                    Text(
+                        "判定阈值 " + String.format("%.2f", speakerThreshold) +
+                            "：相似度达到它才判【我】。自己常被判【对方】就调宽松，" +
+                            "别人常被判【我】就调严格。",
+                        color = Color(0xFF9FB3C8), fontSize = 13.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0.45f to "宽松 0.45", 0.55f to "标准 0.55", 0.65f to "严格 0.65")
+                            .forEach { (value, label) ->
+                                TextButton(
+                                    onClick = {
+                                        speakerThreshold = value
+                                        GalSettings.saveSpeakerThreshold(context, value)
+                                    },
+                                    modifier = Modifier.background(
+                                        if (speakerThreshold == value) Color(0xFF3A4A5E)
+                                        else Color(0xFF232D3A),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                ) { Text(label, color = Color.White) }
+                            }
+                    }
+                    Slider(
+                        value = speakerThreshold,
+                        onValueChange = {
+                            speakerThreshold = it
+                            GalSettings.saveSpeakerThreshold(context, it)
+                        },
+                        valueRange = 0.35f..0.75f,
+                        steps = 39
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            if (lastSimilarity < 0f) "上次识别相似度：还没识别过"
+                            else "上次识别相似度：" +
+                                String.format("%.2f", lastSimilarity) +
+                                if (lastSimilarity >= speakerThreshold) "（判为【我】）"
+                                else "（判为【对方】）",
+                            color = Color.White, fontSize = 14.sp
+                        )
                         TextButton(onClick = {
-                            GalSettings.clearEmbedding(context)
-                            enrollStatus = "已清除声纹，不再标【我/对方】"
-                        }) { Text("清除声纹", color = Color.White) }
+                            lastSimilarity = GalSettings.lastSimilarity(context)
+                        }) { Text("刷新", color = Color(0xFF8AB4F8)) }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1754,8 +1880,31 @@ private fun saveBitmapToGallery(context: Context, bitmap: Bitmap, label: String)
 }
 
 
+/** 照读录入的提示词：覆盖四声、翘舌平舌、前后鼻音、数字和日常口语。 */
+private val ENROLL_PROMPTS = listOf(
+    "今天天气不错，我们一起去吃火锅吧。",
+    "三百六十五天，每天都要开开心心的。",
+    "张师傅在市场里买了新鲜的蔬菜和水果。",
+    "请把窗户打开，让清凉的风吹进房间里。"
+)
+
+private data class EnrollmentRecording(
+    /** 按停顿切开的每句采样，分别提声纹再平均。 */
+    val segments: List<FloatArray>,
+    /** 含停顿的整段录音，用来估底噪做质量检查。 */
+    val allAudio: FloatArray
+)
+
+/**
+ * 照读录音：连续录、按停顿切句。念完一句停约 0.7 秒自动推进到下一句
+ * 并回调 onSentence(已完成句数)；一句念超过 6 秒没停顿也切开推进，
+ * 免得高亮卡住。四句切满、提前结束或 25 秒超时就停。
+ */
 @SuppressLint("MissingPermission")
-private suspend fun recordEnrollmentAudio(): FloatArray? =
+private suspend fun recordEnrollmentAudio(
+    onSentence: (Int) -> Unit,
+    shouldStop: () -> Boolean
+): EnrollmentRecording? =
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val sampleRate = 16000
         val minBuffer = android.media.AudioRecord.getMinBufferSize(
@@ -1776,19 +1925,80 @@ private suspend fun recordEnrollmentAudio(): FloatArray? =
         }
         try {
             recorder.startRecording()
-            val target = sampleRate * 5
-            val samples = FloatArray(target)
-            val buffer = ShortArray(1600)
-            var filled = 0
-            while (filled < target) {
+            val chunkSize = 1600 // 100ms
+            val maxChunks = 250 // 最多 25 秒
+            val all = ArrayList<Float>()
+            val segments = ArrayList<FloatArray>()
+            var current = ArrayList<Float>()
+            var speechChunks = 0 // 当前句里有声音的块数
+            var silenceChunks = 0 // 当前句末尾连续静音块数
+            var heardSpeech = false
+            val buffer = ShortArray(chunkSize)
+            var chunks = 0
+            while (chunks < maxChunks && segments.size < ENROLL_PROMPTS.size) {
+                if (shouldStop()) break
                 val read = recorder.read(buffer, 0, buffer.size)
                 if (read <= 0) continue
+                chunks++
+                var sumSquares = 0.0
+                val floats = FloatArray(read)
                 for (i in 0 until read) {
-                    if (filled >= target) break
-                    samples[filled++] = buffer[i] / 32768.0f
+                    floats[i] = buffer[i] / 32768.0f
+                    sumSquares += floats[i] * floats[i]
+                }
+                val rms = kotlin.math.sqrt(sumSquares / read)
+                floats.forEach { all.add(it) }
+                if (rms > 0.012) {
+                    heardSpeech = true
+                    speechChunks++
+                    silenceChunks = 0
+                    floats.forEach { current.add(it) }
+                    // 一直念不停顿：一句满 6 秒就切开，高亮照常推进
+                    if (current.size >= sampleRate * 6) {
+                        segments.add(FloatArray(current.size) { current[it] })
+                        onSentence(segments.size)
+                        current = ArrayList()
+                        speechChunks = 0
+                        silenceChunks = 0
+                        heardSpeech = false
+                    }
+                } else if (heardSpeech) {
+                    silenceChunks++
+                    floats.forEach { current.add(it) }
+                    val sentenceDone =
+                        (silenceChunks >= 7 && speechChunks >= 10) ||
+                            current.size >= sampleRate * 6
+                    if (sentenceDone) {
+                        // 句尾静音只留 0.2 秒，其余裁掉再提声纹
+                        val keep = (current.size - silenceChunks * chunkSize +
+                            sampleRate / 5).coerceIn(0, current.size)
+                        if (keep >= 12000) {
+                            segments.add(
+                                FloatArray(keep) { current[it] }
+                            )
+                            onSentence(segments.size)
+                        }
+                        current = ArrayList()
+                        speechChunks = 0
+                        silenceChunks = 0
+                        heardSpeech = false
+                    }
                 }
             }
-            samples
+            // 提前结束/超时：当前句够长就也算一句
+            if (segments.size < ENROLL_PROMPTS.size && speechChunks >= 10) {
+                val keep = (current.size - silenceChunks * chunkSize +
+                    sampleRate / 5).coerceIn(0, current.size)
+                if (keep >= 12000) {
+                    segments.add(FloatArray(keep) { current[it] })
+                    onSentence(segments.size)
+                }
+            }
+            if (segments.isEmpty()) null
+            else EnrollmentRecording(
+                segments,
+                FloatArray(all.size) { all[it] }
+            )
         } catch (e: Exception) {
             null
         } finally {
